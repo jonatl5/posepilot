@@ -1,0 +1,88 @@
+{
+  "episodes": 100,
+  "success_rate": 0.97,
+  "success_95pct_wilson": [
+    0.915479219195973,
+    0.9897456617765851
+  ],
+  "mean_success_time_s": 12.916494845360825,
+  "minimum_distance_violations": 0,
+  "outcomes": {
+    "success": 97,
+    "timeout": 3
+  },
+  "mean_final_distance_error_m": 0.06141983845345433,
+  "minimum_clearance_m": 0.6609933353212865,
+  "hold_resets_per_episode": 2.17,
+  "hold_gaps_bridged_per_episode": 2.46,
+  "evidence": "synthetic sensor simulation; not flight results",
+  "mean_time_censored_s": 13.729000000000003,
+  "schema": "objectpilot-v1-16x4",
+  "control_contract": "objectpilot-control-v3",
+  "features": [
+    "ex",
+    "ey",
+    "log_size_error",
+    "visual_range_scaled",
+    "forward_range_scaled",
+    "forward_valid",
+    "range_associated",
+    "confidence",
+    "detection_valid",
+    "frame_age_scaled",
+    "range_age_scaled",
+    "ex_rate_scaled",
+    "log_size_rate_scaled",
+    "previous_forward",
+    "previous_yaw",
+    "near_sensor_required"
+  ],
+  "action_names": [
+    "forward",
+    "yaw"
+  ],
+  "config": {
+    "dt": 0.1,
+    "history": 4,
+    "stand_off_m": 0.65,
+    "minimum_m": 0.4,
+    "near_entry_m": 1.15,
+    "forward_range_max_m": 1.2,
+    "range_stale_s": 0.4,
+    "frame_stale_s": 0.35,
+    "visual_scale_m": 0.22,
+    "confidence_min": 0.45,
+    "center_gate": 0.12,
+    "vertical_gate": 0.15,
+    "arrival_x": 0.05,
+    "arrival_range_m": 0.08,
+    "arrival_hold_s": 2.0,
+    "rc_forward_cap": 20,
+    "rc_yaw_cap": 25,
+    "max_steps": 400
+  },
+  "controller": "untuned PID starting gains",
+  "seed_start": 30000,
+  "seed_end": 30099,
+  "seed_role": "validation",
+  "randomized": true,
+  "model": null,
+  "pid_gains": {
+    "kp_forward": 1.5,
+    "kp_yaw": 3.5,
+    "ki_forward": 0.0,
+    "ki_yaw": 0.0,
+    "kd_forward": 0.08,
+    "kd_yaw": 0.05
+  },
+  "gains_file": null,
+  "behavior": {
+    "hold_bridges_gaps": true,
+    "lock_coast_frames": 2,
+    "clearance_release_m": 0.05,
+    "stand_off_forward_cap": true
+  },
+  "behavior_label": "control-v3 with lock_coast_frames=2",
+  "probe": null,
+  "measurement_note": "behavior ablation or stress probe for measurement only; not a deployable behavior and not comparable with checkpoint results"
+}

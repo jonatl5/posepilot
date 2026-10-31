@@ -47,7 +47,7 @@ def test_history_repeated_frame_and_bounded_commands():
     assert rc_channels([-1,0])==(0,0,0,0)
 
 def test_target_confirmation_requires_distinct_frames():
-    lock=TargetLock(3)
+    lock=TargetLock(3, coast_frames=0)  # control-v2 loss behavior; coasting is covered in test_control_v3
     assert lock.select([det()],0) is None
     assert lock.select([det()],0) is None
     assert lock.select([det()],1) is None

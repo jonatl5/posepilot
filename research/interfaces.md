@@ -1,6 +1,6 @@
-# Observation v1 and control behavior v2
+# Observation v1 and control behavior v3
 
-`src/objectpilot/core.py` is the executable contract. Schema `objectpilot-v1-16x4` fixes order, scaling and history. Behavior version is `objectpilot-control-v2`. Checkpoints record the entire Config, ordered features and action names; the loader rejects mismatches and checks the actual Box spaces. Old behavior checkpoints must be retrained. Default cycle is 10 Hz. Four chronological 16-value observations form a 64-value float32 vector. Initial history is zero padded. Scaling is fixed; no VecNormalize file.
+`src/objectpilot/core.py` is the executable contract. Schema `objectpilot-v1-16x4` fixes order, scaling and history. Behavior version is `objectpilot-control-v3`, the October 31 proposal measured in [CONTROL_V3_PROPOSAL.md](CONTROL_V3_PROPOSAL.md); control-v2 checkpoints are rejected by the loader. Checkpoints record the entire Config, ordered features and action names; the loader rejects mismatches and checks the actual Box spaces. Old behavior checkpoints must be retrained. Default cycle is 10 Hz. Four chronological 16-value observations form a 64-value float32 vector. Initial history is zero padded. Scaling is fixed; no VecNormalize file.
 
 | Index | Feature | Encoding |
 |---|---|---|
@@ -18,7 +18,7 @@
 
 PPO proposes `[forward, yaw]` in `[-1,1]^2`. The supervisor forbids reverse for the wall demo, clips yaw, limits action changes and rejects invalid data. Mapping: `rc 0 round(20*forward) 0 round(25*yaw)`. RC values are channel inputs, not m/s. Positive yaw turns toward a right-of-image target in simulation; verify the hardware sign. Aircraft stabilization holds altitude; no policy altitude channel.
 
-Implemented: target confirmation, centering, approach, near-sensor-required hold and simulated arrival. Automatic takeoff, room search, routes, recovery turns and a live command dispatcher remain explicit integration tasks. Replay with no target produces zero motion.
+Implemented: target confirmation, centering, approach, near-sensor-required hold and simulated arrival. control-v3 changes four behaviors without touching the observation: a confirmed `TargetLock` target survives one empty frame (the command for that tick is still zero), a two-second arrival hold survives a missing or stale detection or range for less than `frame_stale_s` and never latches on such a tick, `front_clearance_stop` latches until a valid range exceeds `minimum_m` by 0.05 m, and the forward command is zero while the measured range is below `stand_off_m`. `core.ControlBehavior` switches each change off for measurement in `evaluate` only; every other entry point uses the defaults. Automatic takeoff, room search, routes, recovery turns and a live command dispatcher remain explicit integration tasks. Replay with no target produces zero motion.
 
 Detection records carry normalized boxes, class, confidence, frame ID and timestamp. RangeSample carries meters or null, source, status, timestamp and optional sequence. All times must share a host monotonic clock, or one video timebase for replay. MCU millis cannot be compared directly with host time. Factory query receipt does not prove sample freshness.
 

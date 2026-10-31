@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from objectpilot import tune_pid
-from objectpilot.core import Detection, FeatureBuilder, PID, PIDGains, RangeSample
+from objectpilot.core import CONTROL_CONTRACT, Detection, FeatureBuilder, PID, PIDGains, RangeSample
 from objectpilot.demo import run_demo
 from objectpilot.evaluate import benchmark, check_seed_request, seed_role, touches_final_test
 from objectpilot.pipeline import ApproachPipeline
@@ -115,7 +115,7 @@ def test_tuning_ranks_on_tuning_seeds_then_selects_on_validation(tmp_path):
     record = json.loads((out/'selected_gains.json').read_text())
     assert PIDGains.from_json(out/'selected_gains.json') in (PIDGains(), PIDGains(kp_forward=2.))
     assert record['tuning']['seed_role'] == 'tuning' and record['validation']['seed_role'] == 'validation'
-    assert record['tuning']['candidates'] == 2 and record['control_contract'] == 'objectpilot-control-v2'
+    assert record['tuning']['candidates'] == 2 and record['control_contract'] == CONTROL_CONTRACT == 'objectpilot-control-v3'
     candidates = list(csv.DictReader((out/'candidates.csv').open()))
     validation = list(csv.DictReader((out/'validation.csv').open()))
     assert {c['candidate'] for c in candidates} == {'starting', 'c001'} == {v['candidate'] for v in validation}

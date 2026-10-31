@@ -14,7 +14,6 @@ import os
 import platform
 import subprocess
 import time
-from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from datetime import date
@@ -38,10 +37,8 @@ def describe(rows, limit_s):
     summary = summarize(rows, limit_s)
     summary.update(
         successes=sum(r["success"] for r in rows),
-        outcomes=dict(sorted(Counter(r["outcome"] for r in rows).items())),
         mean_center_error=float(np.mean([r["mean_center_error"] for r in rows])),
-        mean_action_delta_sq=float(np.mean([r["mean_action_delta_sq"] for r in rows])),
-        minimum_clearance_m=float(min(r["minimum_clearance_m"] for r in rows)))
+        mean_action_delta_sq=float(np.mean([r["mean_action_delta_sq"] for r in rows])))
     return summary
 
 

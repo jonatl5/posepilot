@@ -19,8 +19,47 @@ FEATURE_NAMES = (
     "previous_forward", "previous_yaw", "near_sensor_required",
 )
 SCHEMA = "objectpilot-v1-16x4"
-CONTROL_CONTRACT = "objectpilot-control-v2"
+CONTROL_CONTRACT = "objectpilot-control-v3"
 ACTION_NAMES = ("forward", "yaw")
+
+
+@dataclass(frozen=True)
+class ControlBehavior:
+    """The control-v3 behavior changes, each switchable for measurement only.
+
+    The defaults are objectpilot-control-v3. Any other value restores part of the
+    control-v2 behavior so evaluate can attribute a result to one change. Such a run
+    is an ablation under the v3 label, never a deployable behavior; training, demo,
+    replay and checkpoint loading always use the defaults.
+    """
+    # ArrivalMonitor keeps a zero-command hold across a measurement gap shorter than frame_stale_s.
+    hold_bridges_gaps: bool = True
+    # TargetLock keeps a confirmed target through this many consecutive empty frames.
+    lock_coast_frames: int = 1
+    # front_clearance_stop latches until the range exceeds minimum_m by this margin.
+    clearance_release_m: float = 0.05
+    # No forward command while the measured range is below stand_off_m.
+    stand_off_forward_cap: bool = True
+
+    def __post_init__(self):
+        if type(self.hold_bridges_gaps) is not bool or type(self.stand_off_forward_cap) is not bool:
+            raise ValueError("Behavior switches must be booleans")
+        if type(self.lock_coast_frames) is not int or self.lock_coast_frames < 0:
+            raise ValueError("lock_coast_frames must be a nonnegative integer")
+        release = self.clearance_release_m
+        if type(release) not in (int, float) or not math.isfinite(release) or release < 0:
+            raise ValueError("clearance_release_m must be a finite nonnegative number")
+
+    def ablations(self):
+        """Names of the control-v3 changes this behavior switches off or alters."""
+        defaults = ControlBehavior()
+        return [name for name, value in asdict(self).items() if value != getattr(defaults, name)]
+
+
+CONTROL_V3 = ControlBehavior()
+# Every control-v3 change switched off; reproduces the control-v2 commands for comparison.
+CONTROL_V2_BEHAVIOR = ControlBehavior(hold_bridges_gaps=False, lock_coast_frames=0,
+                                      clearance_release_m=0., stand_off_forward_cap=False)
 
 @dataclass
 class Config:
@@ -256,10 +295,18 @@ class PID:
         return np.clip(self.kp*error + self.ki*self.integral + self.kd*rate, -1, 1).astype(np.float32)
 
 class Supervisor:
-    """Always applied after either controller. Fail closed; no autonomous reverse."""
-    def __init__(self, config=None):
+    """Always applied after either controller. Fail closed; no autonomous reverse.
+
+    control-v3: a stop at the minimum clearance latches until a valid range exceeds
+    minimum_m plus clearance_release_m, so sensor noise cannot alternate the stop with
+    tracking, and the forward command is zero while the measured range is below the
+    stand-off, so a policy cannot use the braking ramp to creep toward the minimum.
+    """
+    def __init__(self, config=None, behavior=None):
         self.c = config or Config()
+        self.b = behavior or CONTROL_V3
         self.previous = np.zeros(2, dtype=np.float32)
+        self.clearance_stop = False
 
     def apply(self, action, observation, *, battery_ok=True, telemetry_fresh=True, operator_stop=False):
         c = self.c
@@ -275,14 +322,22 @@ class Supervisor:
         reason = "tracking"
         if a.shape != (2,) or not np.isfinite(a).all() or not np.isfinite(f).all():
             reason = "invalid_action_or_state"
-        elif operator_stop or not battery_ok or not telemetry_fresh:
-            reason = "operator_or_telemetry_stop"
-        elif f[8] < .5 or f[9] >= 1:
-            reason = "stale_or_missing_detection"
-        elif f[5] > .5 and f[4]*c.forward_range_max_m <= c.minimum_m:
-            reason = "front_clearance_stop"  # Independent of visual association.
-        elif f[15] > .5 and f[5] < .5:
-            reason = "near_range_unavailable"
+        else:
+            range_m = f[4]*c.forward_range_max_m if f[5] > .5 else None
+            # Independent of visual association. The latch releases only on a valid
+            # range above the margin; a missing range keeps the stop in place.
+            if range_m is not None and range_m <= c.minimum_m:
+                self.clearance_stop = True
+            elif range_m is not None and range_m > c.minimum_m+self.b.clearance_release_m:
+                self.clearance_stop = False
+            if operator_stop or not battery_ok or not telemetry_fresh:
+                reason = "operator_or_telemetry_stop"
+            elif f[8] < .5 or f[9] >= 1:
+                reason = "stale_or_missing_detection"
+            elif self.clearance_stop:
+                reason = "front_clearance_stop"
+            elif f[15] > .5 and f[5] < .5:
+                reason = "near_range_unavailable"
         if reason != "tracking":
             self.previous[:] = 0
             return self.previous.copy(), reason
@@ -295,6 +350,8 @@ class Supervisor:
             # Brake before minimum; this is a candidate margin, pending flight data.
             margin = f[4]*c.forward_range_max_m-c.minimum_m
             a[0] = min(a[0], max(0, margin/.35))
+            if self.b.stand_off_forward_cap and f[4]*c.forward_range_max_m < c.stand_off_m:
+                a[0] = 0  # Below the stand-off a policy may turn but never approach further.
         self.previous = a.astype(np.float32)
         return self.previous.copy(), reason
 

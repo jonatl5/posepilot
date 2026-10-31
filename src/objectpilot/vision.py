@@ -1,6 +1,6 @@
 """YOLO adapter and conservative same-class association; no person/pose path."""
 import math
-from .core import Detection
+from .core import Detection, CONTROL_V3
 
 def iou(a,b):
     def corners(d): return (d.cx-d.width/2,d.cy-d.height/2,d.cx+d.width/2,d.cy+d.height/2)
@@ -9,18 +9,30 @@ def iou(a,b):
     return intersection/max(1e-9,a.width*a.height+b.width*b.height-intersection)
 
 class TargetLock:
-    def __init__(self, confirm_frames=3):
+    """Confirm one target over distinct frames; control-v3 coasts through short gaps.
+
+    An empty frame always returns None, so the command for that tick stays zero, but
+    a confirmed target survives up to coast_frames consecutive empty frames and the
+    next matching candidate is accepted without a new confirmation. An unconfirmed
+    target never coasts. coast_frames=0 is the control-v2 behavior.
+    """
+    def __init__(self, confirm_frames=3, coast_frames=None):
         self.last = None
         self.count = 0
+        self.missed = 0
         self.confirm_frames = confirm_frames
+        self.coast_frames = CONTROL_V3.lock_coast_frames if coast_frames is None else coast_frames
         self.last_frame = None
 
     def select(self, candidates, frame_id):
         if frame_id == self.last_frame: return None
         self.last_frame = frame_id
         if not candidates:
-            self.last = None; self.count = 0
+            self.missed += 1
+            if self.count < self.confirm_frames or self.missed > self.coast_frames:
+                self.last = None; self.count = 0
             return None
+        self.missed = 0
         if self.last is None:
             chosen = max(candidates,key=lambda d:(d.confidence,-abs(d.cx-.5)))
             self.count = 1

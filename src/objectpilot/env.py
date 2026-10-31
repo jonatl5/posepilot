@@ -9,15 +9,16 @@ import math
 import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
-from .core import Config, Detection, RangeSample, FeatureBuilder, rc_channels, CONTROL_CONTRACT
+from .core import Config, Detection, RangeSample, FeatureBuilder, rc_channels, CONTROL_CONTRACT, CONTROL_V3
 from .pipeline import ControlGate
 from .vision import TargetLock
 
 class ApproachEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array"], "render_fps": 10}
 
-    def __init__(self, config=None, randomized=True, render_mode=None):
+    def __init__(self, config=None, randomized=True, render_mode=None, behavior=None):
         self.c = config or Config()
+        self.b = behavior or CONTROL_V3  # Non-default values are measurement ablations only.
         self.randomized, self.render_mode = randomized, render_mode
         self.observation_space = spaces.Box(-1., 1., (16*self.c.history,), np.float32)
         self.action_space = spaces.Box(-1., 1., (2,), np.float32)
@@ -42,8 +43,8 @@ class ApproachEnv(gym.Env):
         self.hfov = math.radians(float(r.uniform(66, 78)) if self.randomized else 72)
         self.sensors = deque(maxlen=self.camera_lag+1)
         self.commands = deque([np.zeros(2)]*self.command_lag)
-        self.builder, self.gate = FeatureBuilder(c), ControlGate(c)
-        self.target_lock = TargetLock()
+        self.builder, self.gate = FeatureBuilder(c), ControlGate(c, self.b)
+        self.target_lock = TargetLock(coast_frames=self.b.lock_coast_frames)
         self.obs = self._observe()
         return self.obs, self._info("running")
 
@@ -128,7 +129,8 @@ class ApproachEnv(gym.Env):
     def _info(self, outcome):
         distance, _, ex = self._geometry()
         return {"control_contract":CONTROL_CONTRACT, "outcome":outcome, "success":bool(self.success), "wall_clearance_m":float(-self.x),
-                "target_distance_m":float(distance), "center_error":float(ex), "time_s":float(self.time)}
+                "target_distance_m":float(distance), "center_error":float(ex), "time_s":float(self.time),
+                "hold_resets":self.gate.arrival.resets, "hold_gaps_bridged":self.gate.arrival.bridged}
 
     def render(self):
         import cv2
