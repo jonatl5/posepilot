@@ -12,6 +12,10 @@ stands square in front of the print) -> center (strafe on the box offset) ->
 final (ToF stand-off) -> verify (a +-10 degree re-check of the wall normal) ->
 center/final again -> arrived.
 
+With StepConfig.free_height the print may hang at any height: the search makes one full
+turn on each fixed height level, and once the box is yaw-centered the planner climbs or
+descends so that the print will sit on the image center at the stand-off (face and final).
+
 This module only decides; it never talks to an aircraft. objectpilot.stepsim
 provides a geometric test world for it.
 """
@@ -47,14 +51,17 @@ class StepObservation:
     tof: float | None          # median valid forward ToF in metres, bench offset removed
     yaw_deg: float | None = None  # IMU yaw from the SDK state stream (port 8890), if available
     conf: float | None = None     # median detector confidence of the chosen boxes
+    height_cm: float | None = None  # height above the floor from the downward ToF, if available
+    glimpse: tuple | None = None    # median box when the label showed in fewer frames than a box needs
 
 
-def summarize(frames, tof_replies, label, min_seen=.5, min_tof_valid=.5, tof_offset_m=.02, yaw_deg=None):
+def summarize(frames, tof_replies, label, min_seen=.5, min_tof_valid=.5, tof_offset_m=.02, yaw_deg=None,
+              height_cm=None):
     """Collapse one hover's detections and ToF replies into a StepObservation.
 
     frames: per video frame, a list of (label, cx, cy, w, h, confidence) detections.
     tof_replies: forward ToF readings in metres, None for out-of-range or failed replies.
-    yaw_deg: the state stream's yaw after the hover, passed through unchanged.
+    yaw_deg, height_cm: the state stream's yaw and height after the hover, passed through unchanged.
     """
     boxes, confs = [], []
     for detections in frames:
@@ -64,13 +71,14 @@ def summarize(frames, tof_replies, label, min_seen=.5, min_tof_valid=.5, tof_off
             boxes.append(best[1:5])
             confs.append(best[5])
     seen = len(boxes)/max(1, len(frames))
-    box = tuple(statistics.median(b[i] for b in boxes) for i in range(4)) if seen >= min_seen else None
+    median = tuple(statistics.median(b[i] for b in boxes) for i in range(4)) if boxes else None
+    box = median if seen >= min_seen else None
     conf = statistics.median(confs) if box is not None else None
     valid = [r for r in tof_replies if r is not None]
     tof = None
     if tof_replies and len(valid)/len(tof_replies) >= min_tof_valid:
         tof = statistics.median(valid) - tof_offset_m
-    return StepObservation(box, seen, tof, yaw_deg, conf)
+    return StepObservation(box, seen, tof, yaw_deg, conf, height_cm, None if box is not None else median)
 
 
 def fit_wall_normal(points, around, search_deg=12.):
@@ -108,6 +116,8 @@ class StepConfig:
     sweep_span_deg: float = 20.     # fit the normal on readings reaching this far on both sides of the minimum
     verify_deg: int = 0             # re-check sweep at the stand-off; 0 disables it (see STEPWISE.md)
     search_deg: int = 30            # a target is always within 15 degrees of some view's center
+    search_both_sides: bool = False  # first search turns look one step to each side of the start view
+    glimpse: bool = False           # search: a box in under half the frames is looked at again, centered
     confirm_conf: float = .45       # a search candidate must reach this once centered; weaker boxes are candidates
     candidate_checks: int = 2       # centered looks at a weak candidate before it is rejected
     candidate_steps: int = 2        # forward steps toward a small weak candidate before those looks
@@ -130,6 +140,17 @@ class StepConfig:
     heading_hold_deg: float = 3.    # with IMU yaw: re-align to the wall normal beyond this
     square_attempts: int = 3
     square: bool = True             # False: yaw-center and approach only (for comparison)
+    # Free height (research/STEP_APPROACH.md, November 24): the print may hang at any height.
+    free_height: bool = False       # search on fixed height levels, then align the height on the box
+    vfov_deg: float = 41.8          # SDK stream, 960x720: 4:3 at 54 degrees horizontal
+    tilt_deg: float = 11.5          # camera tilt below the horizon in hover (November 13-16 flights)
+    size_k: float = .246            # box height x range of the cup print in the SDK stream; beyond ToF range only
+    search_heights_cm: tuple = (170., 110.)   # one full search turn on each level, in this order
+    min_height_cm: float = 60.      # no vertical move may end outside these heights
+    max_height_cm: float = 190.
+    level_tol_m: float = .05        # height tolerance at the stand-off ...
+    level_range_tol: float = .06    # ... or this share of the range when farther away
+    max_vertical_m: float = .60     # longer height changes are split and re-checked
 
 
 @dataclass
@@ -144,6 +165,13 @@ class StepPlanner:
     def __init__(self, config=None):
         self.c = config or StepConfig()
         self.tan_half = math.tan(math.radians(self.c.hfov_deg)/2)
+        self.tan_half_v = math.tan(math.radians(self.c.vfov_deg)/2)
+        # Free height: index and pending height of the search level, fine height corrections used.
+        self.level_index = 0
+        self.level_goal = self.c.search_heights_cm[0] if self.c.free_height else None
+        self.level_moves = self.level_steps = self.lost_vertical = 0
+        self.last_ey = 0.
+        self.height_limited = False
         self.phase = "search"
         # Degrees, clockwise positive. Follows the IMU yaw when observations carry it,
         # otherwise the sum of acknowledged rotation commands.
@@ -163,6 +191,7 @@ class StepPlanner:
         self.pending = self.current_tof = None
         self.turn_shortfalls, self.move_scales, self.rejected = [], [], []
         self.candidate_looks = self.candidate_moves = self.fine_steps = self.center_steps = 0
+        self.search_side, self.glimpsed = 0, False
         self.reached_final = False
         self.outcome = None
 
@@ -229,6 +258,79 @@ class StepPlanner:
         c = self.c
         return min(tof-c.minimum_m-c.forward_margin_m, (tof-c.minimum_m-.03)/c.forward_overshoot)
 
+    # -- free height ------------------------------------------------------------
+    def _climb(self, obs, metres, reason):
+        """Climb for positive metres, inside the height limits; None if there is no room.
+
+        Below 20 cm (the SDK minimum): overshoot by 20 cm and return, on the side that has room.
+        """
+        c = self.c
+        verb = "up" if metres > 0 else "down"
+        room = c.max_height_cm-obs.height_cm if metres > 0 else obs.height_cm-c.min_height_cm
+        cm = round(min(abs(metres), c.max_vertical_m)*100)
+        if cm > room:
+            self.height_limited = True
+            cm = int(room)
+            if cm < 5:
+                return None
+        if cm >= 20:
+            return self._issue(f"{verb} {cm}", reason)
+        if room >= cm+20:
+            self.queue.append(f"{OPPOSITE[verb]} 20")
+            return self._issue(f"{verb} {cm+20}", reason)
+        if c.max_height_cm-c.min_height_cm-room < 20:
+            return None
+        self.queue.append(f"{verb} {cm+20}")
+        return self._issue(f"{OPPOSITE[verb]} 20", reason)
+
+    def _seek_level(self, obs):
+        """Move to the pending search level; None once within 15 cm of it (or after four moves)."""
+        if self.level_goal is None or obs.height_cm is None or self.level_moves >= 4:
+            self.level_goal = None
+            return None
+        diff = self.level_goal-obs.height_cm
+        if abs(diff) < 15:
+            self.level_goal = None
+            return None
+        self.level_moves += 1
+        return self._climb(obs, math.copysign(max(abs(diff), 20)/100, diff), "search_level")
+
+    def _height_error_m(self, obs, box):
+        """(metres to climb, range): the climb that puts the target on the image center at the stand-off.
+
+        The camera looks down by tilt_deg. A target at range r, seen at angle a below the image
+        center, is r*tan(tilt + a) below the lens; centered at the stand-off it is
+        stand_off*tan(tilt) below. Range: forward ToF when valid (the target is yaw-centered or the
+        aircraft squared), otherwise size_k / box height.
+        """
+        c = self.c
+        tilt = math.radians(c.tilt_deg)
+        rng = obs.tof if obs.tof is not None else c.size_k/max(box[3], .02)
+        below = math.atan(2*(box[1]-.5)*self.tan_half_v)
+        error = c.stand_off_m*math.tan(tilt)-rng*math.tan(tilt+below)
+        cut_top, cut_bottom = box[1]-box[3]/2 < .02, box[1]+box[3]/2 > .98
+        if cut_top != cut_bottom:
+            # Cut at one image edge: the true center lies farther out than the box reads.
+            error = max(error, .20) if cut_top else min(error, -.20)
+        return error, rng
+
+    def _level_tol(self, rng, holding=False):
+        c = self.c
+        return (max(c.level_tol_m, c.level_range_tol*rng)*(c.hold_slack if holding else 1.)
+                * (c.budget_widen if self.level_steps >= c.fine_budget else 1.))
+
+    def _level(self, obs, box, holding=False):
+        """One vertical move toward the arrival height, or None when level (or no height, or too close)."""
+        c = self.c
+        if obs.height_cm is None or (obs.tof is not None and obs.tof < c.minimum_m+.10):
+            return None
+        error, rng = self._height_error_m(obs, box)
+        if abs(error) <= self._level_tol(rng, holding):
+            return None
+        if self.reached_final and abs(error) < .20:
+            self.level_steps += 1
+        return self._climb(obs, error, "level")
+
     def _back_off(self, obs):
         return self._issue(f"back {max(20, round((self.c.strafe_clearance_m-obs.tof)*100))}",
                            "clear_before_strafe")
@@ -294,8 +396,8 @@ class StepPlanner:
         if self.commands >= c.max_commands or self.observations >= c.max_observations:
             return self._end("timeout")
         if obs.box is not None:
-            self.last_ex = obs.box[0]-.5
-            self.waits = self.lost_backoffs = 0
+            self.last_ex, self.last_ey = obs.box[0]-.5, obs.box[1]-.5
+            self.waits = self.lost_backoffs = self.lost_vertical = 0
             if obs.tof is not None and self.phase in ("lateral", "center", "final"):
                 self.last_range, self.range_steps = (obs.tof, obs.box[3]), 0
         return getattr(self, "_"+self.phase)(obs, obs.box)
@@ -319,6 +421,13 @@ class StepPlanner:
         if self.waits <= 2:
             return self._wait("target_missing")
         self.waits = 0
+        if (self.c.free_height and abs(self.last_ey) > .3 and self.lost_vertical < 1
+                and obs.height_cm is not None):
+            # Last seen near the top or bottom edge: it left the frame vertically.
+            self.lost_vertical += 1
+            vertical = self._climb(obs, -.20 if self.last_ey > 0 else .20, "reacquire_vertical")
+            if vertical:
+                return vertical
         if self.phase in ("center", "final"):
             # Square-up assumed where the print is; look for it again from the face phase.
             self.squared = self.verified = False
@@ -327,6 +436,7 @@ class StepPlanner:
             self.lost_turns += 1
             return self._yaw(20 if self.last_ex >= 0 else -20, "reacquire")
         self.phase, self.search_turned, self.lost_turns = "search", 0, 0
+        self.level_index, self.level_goal = -1, None     # turn at this height first, then every level
         return self._search(obs, None)
 
     def _vertical(self, obs, box):
@@ -336,14 +446,31 @@ class StepPlanner:
             return self._issue("down 20" if ey > 0 else "up 20", "vertical")
         return None
 
+    def _bearing(self, box):
+        return self.heading+math.degrees(math.atan(2*(box[0]-.5)*self.tan_half))
+
+    def _rejected(self, box):
+        return any(abs((self._bearing(box)-h+180) % 360-180) < 10 for h in self.rejected)
+
     def _search(self, obs, box):
         c = self.c
-        if box is not None and obs.conf is not None and obs.conf < c.confirm_conf:
+        conf = obs.conf
+        again, self.glimpsed = self.glimpsed, box is not None
+        if box is None and c.glimpse and obs.glimpse is not None and not self._rejected(obs.glimpse):
+            # The label in under half of the frames: far and small, not nothing. On November 24 the
+            # cup print at 2.3 m showed in 2 of 6 frames and the search turned on. Look again,
+            # centered; seen in two observations running, it is a weak candidate.
+            self.glimpsed = True
+            if not again:
+                ex = obs.glimpse[0]-.5
+                return self._yaw_to_ex(ex, "search_glimpse") if abs(ex) > c.center_x else self._wait("search_glimpse")
+            box, conf = obs.glimpse, 0.
+        if box is not None and conf is not None and conf < c.confirm_conf:
             # Weak detection (small, at the frame edge or oblique): center it, then require
             # confirm_conf. A rejected candidate's bearing is skipped for the rest of the search.
             ex = box[0]-.5
-            bearing = self.heading+math.degrees(math.atan(2*ex*self.tan_half))
-            if any(abs((bearing-h+180) % 360-180) < 10 for h in self.rejected):
+            bearing = self._bearing(box)
+            if self._rejected(box):
                 box = None
             elif abs(ex) > c.center_x:
                 return self._yaw_to_ex(ex, "search_candidate")
@@ -362,22 +489,43 @@ class StepPlanner:
             self.phase, self.search_turned, self.lost_turns = "face", 0, 0
             self.candidate_looks = self.candidate_moves = 0
             return self._face(obs, box)
-        if self.search_turned >= 360:
-            return self._end("not_found")
-        self.search_turned += self.c.search_deg
-        return self._yaw(self.c.search_deg, "search")
+        level = self._seek_level(obs)
+        if level:
+            return level
+        # Looking to both sides sees the start view once; the plain turn ends on a second look at it.
+        if self.search_turned >= (360-c.search_deg if c.search_both_sides else 360):
+            if not (c.free_height and obs.height_cm is not None and self.level_index+1 < len(c.search_heights_cm)):
+                return self._end("not_found")
+            # Nothing on this level: one full turn on the next one. Rejected bearings were views from here.
+            self.level_index += 1
+            self.level_goal, self.level_moves = c.search_heights_cm[self.level_index], 0
+            self.search_turned, self.rejected = 0, []
+            self.candidate_looks = self.candidate_moves = 0
+            level = self._seek_level(obs)
+            if level:
+                return level
+        self.search_turned += c.search_deg
+        if c.search_both_sides and self.search_side < 2:
+            # The operator sets the aircraft down roughly facing the wall: look one step to each
+            # side of the start view before the long way round.
+            self.search_side += 1
+            return self._yaw(-c.search_deg if self.search_side == 1 else 2*c.search_deg, "search")
+        return self._yaw(c.search_deg, "search")
 
     def _face(self, obs, box):
         c = self.c
         if box is None:
             return self._lost(obs)
         self.lost_turns = 0
-        vertical = self._vertical(obs, box)
+        vertical = None if c.free_height else self._vertical(obs, box)
         if vertical:
             return vertical
         ex = box[0]-.5
         if abs(ex) > c.center_x:
             return self._yaw_to_ex(ex, "face_target")
+        level = self._level(obs, box) if c.free_height else None
+        if level:
+            return level
         self.target_heading = self.heading+math.degrees(math.atan(2*ex*self.tan_half))
         can_square = c.square and not self.squared and self.square_attempts < c.square_attempts
         if obs.tof is not None:
@@ -532,6 +680,10 @@ class StepPlanner:
             if abs(ex) > c.arrival_x:
                 self.hold = 0
                 return self._yaw_to_ex(ex, "center_yaw")
+        level = self._level(obs, box, holding=self.hold > 0) if c.free_height else None
+        if level:
+            self.hold = 0
+            return level
         if obs.tof is None:
             self.tof_waits += 1
             if self.tof_waits >= 2 and self._beyond_range(box):

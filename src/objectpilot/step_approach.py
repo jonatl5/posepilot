@@ -10,7 +10,12 @@ loop repeats until the planner reports an outcome. Then the aircraft lands.
     python -m objectpilot.step_approach simulate --episodes 300 --noise configs/tt_step_noise_measured.json --out runs/approach-sim
     python -m objectpilot.step_approach fly --class-name cup --weights models/yolo11s.pt --out runs/approach-01
     python -m objectpilot.step_approach fly --listen --weights models/yolo11s.pt --out runs/approach-02
+    python -m objectpilot.step_approach fly --free-height --target-height-cm 100 --out runs/free-01
     python -m objectpilot.step_approach summary runs/approach-01/flight.jsonl
+
+With --free-height the print may hang at any height: the planner searches one full turn on
+each height level (170 cm, then 110 cm), then climbs or descends until the print will sit
+on the image center at the stand-off, and approaches as before.
 
 `simulate` runs the same loop, guards included, against objectpilot.stepsim's geometric
 test world from stepsim.scenario starts, so its numbers compare directly with stepsim's.
@@ -26,14 +31,19 @@ from pathlib import Path
 import sys
 import time
 
-from .step_flight import (Abort, FlightPlan, FlightSession, Recorder, SimAircraft, TelloAircraft, load_log,
-                          permitted_flight, terminal_confirm)
-from .stepwise import StepConfig, StepObservation, StepPlanner
+from .step_flight import (Abort, FlightPlan, FlightSession, Recorder, SimAircraft, TelloAircraft, height_cm,
+                          load_log, permitted_flight, terminal_confirm)
+from .stepwise import StepConfig, StepObservation, StepPlanner, check_command
 
 KEEPALIVE_S = 8.        # the aircraft lands by itself after 15 s without a command
 STAND_OFF_M = .50       # November 13: moved in from 0.65 m on request
 MINIMUM_M = .35         # planner minimum; it backs off below 0.40 and the flight layer aborts below 0.32
 CAMERA_TILT_DEG = 10.5
+HEIGHT_MARGIN_CM = (20., 30.)   # the flight layer aborts this far below and above the planner's height limits
+# Search of the free-height flight. On November 24 the plain turn went the long way round to a print
+# 43 degrees left of the start view, and a look with the print in 2 of 6 frames was dropped.
+# 40 degree steps were tried in simulation and left out: 14 of 1200 flights not found, against 5.
+FREE_SEARCH = dict(search_both_sides=True, glimpse=True)
 
 
 def approach_config(**fields):
@@ -41,9 +51,18 @@ def approach_config(**fields):
     return replace(StepConfig(), **{"stand_off_m": STAND_OFF_M, "minimum_m": MINIMUM_M, **fields})
 
 
-def approach_plan(**fields):
-    """Flight-layer limits for the approach: abort 3 cm inside the planner's own minimum."""
-    return replace(FlightPlan(), **{"min_tof_m": MINIMUM_M-.03, "max_seconds": 240., **fields})
+def approach_plan(config=None, **fields):
+    """Flight-layer limits for the approach: abort 3 cm inside the planner's own minimum.
+
+    With a free-height config the flight climbs to the first search level, and the height
+    limits sit HEIGHT_MARGIN_CM outside the planner's own.
+    """
+    plan = {"min_tof_m": MINIMUM_M-.03, "max_seconds": 240.}
+    if config is not None and config.free_height:
+        plan.update(height_cm=config.search_heights_cm[0], max_seconds=300., min_battery_takeoff=50,
+                    min_height_cm=config.min_height_cm-HEIGHT_MARGIN_CM[0],
+                    max_height_cm=config.max_height_cm+HEIGHT_MARGIN_CM[1])
+    return replace(FlightPlan(), **{**plan, **fields})
 
 
 def print_center_cm(height_cm, stand_off_m):
@@ -53,7 +72,21 @@ def print_center_cm(height_cm, stand_off_m):
 
 def step_observation(row):
     box = tuple(row["box"]) if row["box"] is not None else None
-    return StepObservation(box, row["seen"], row["tof_m"], row["yaw"], row.get("conf"))
+    glimpse = tuple(row["glimpse"]) if row.get("glimpse") is not None else None
+    return StepObservation(box, row["seen"], row["tof_m"], row["yaw"], row.get("conf"), height_cm(row["state"]),
+                           glimpse)
+
+
+def target_height_cm(obs, config):
+    """Print-center height implied by one hover: lens height, forward ToF and the box position."""
+    height = height_cm(obs["state"])
+    if obs["box"] is None or obs["tof_m"] is None or height is None:
+        return None
+    cx, cy, _, h = obs["box"]
+    if cy-h/2 < .02 or cy+h/2 > .98 or abs(cx-.5) > .25:      # cut at an edge, or the ToF ray is beside the print
+        return None
+    below = math.atan(2*(cy-.5)*math.tan(math.radians(config.vfov_deg)/2))
+    return height-100*obs["tof_m"]*math.tan(math.radians(config.tilt_deg)+below)
 
 
 class MemoryRecorder(Recorder):
@@ -109,6 +142,21 @@ class ApproachFlight(FlightSession):
     def checklist(self):
         p, c = self.p, self.config
         target = "the print you name after this confirmation" if self.choose_target else f"the {p.label} print"
+        if c.free_height:
+            levels = ", then ".join(f"{h:.0f} cm" for h in c.search_heights_cm)
+            return f"""
+FREE-HEIGHT APPROACH FLIGHT: StepPlanner searches for {target} on height levels ({levels}),
+aligns its height on the print and flies to it (at most {p.max_seconds/60:.0f} minutes).
+  [ ] Propeller guards on; nobody within 2 m of the flight path except the operator
+  [ ] Floor lit and textured under the whole path (downward positioning); no table or chair under the path
+  [ ] Aircraft on the floor 1.5-3 m from the wall, within about 45 degrees of the print's normal (any heading)
+  [ ] Print center between {c.min_height_cm-10:.0f} and {c.max_height_cm-10:.0f} cm above the floor; tape-measure it for the log
+  [ ] Wall flat and clear from the floor to {c.max_height_cm+20:.0f} cm around the print; 1 m clear around the path
+  [ ] Ceiling and lamps above {c.max_height_cm+50:.0f} cm (the aircraft flies between {c.min_height_cm:.0f} and {c.max_height_cm:.0f} cm)
+  [ ] Battery at least {p.min_battery_takeoff}% (70% or more for a two-level search); your hand on Ctrl+C (stop and land)
+The planner stops {c.stand_off_m:.2f} m from the wall; the aircraft lands after the planner reports an outcome.
+If this program freezes, the aircraft lands by itself 15 s after its last command.
+Type "fly" to take off, anything else to cancel: """
         return f"""
 PLANNER APPROACH FLIGHT: StepPlanner flies the aircraft to {target} (at most {p.max_seconds/60:.0f} minutes).
   [ ] Propeller guards on; nobody within 2 m of the flight path except the operator
@@ -168,10 +216,50 @@ def flight_summary(rows):
                    waits=dict(Counter(d["reason"] for d in decisions if d["command"] is None and not d["outcome"])),
                    min_tof_m=min(ranges) if ranges else None,
                    final=None if final is None else dict(box=final["box"], tof_m=final["tof_m"], yaw=final["yaw"]),
-                   steps=[[r["kind"], r["reason"], r["command"], r["reply"]] for r in planned])
+                   steps=[[r["kind"], r["reason"], r["command"], r["reply"]] for r in planned],
+                   vertical=vertical_summary(rows))
     if final is not None and "truth" in final:
         summary["final"]["truth"] = final["truth"]
     return summary
+
+
+def vertical_summary(rows):
+    """Heights of one flight: every vertical step against the downward ToF, the print height the
+    hovers imply (and its error against the taped height, if logged), and the final image row."""
+    start = next((r for r in rows if r["event"] == "start"), {})
+    known = {k: v for k, v in (start.get("planner") or {}).items() if k in StepConfig.__dataclass_fields__}
+    config = replace(StepConfig(), **known)
+    moves, before, pending, found = [], None, None, None
+    for row in rows:
+        if row["event"] == "observe":
+            after = height_cm(row["state"])
+            if pending is not None and before is not None and after is not None:
+                verb, value = check_command(pending["command"])
+                moves.append(dict(command=pending["command"], kind=pending["kind"], reply=pending["reply"],
+                                  from_cm=before, to_cm=after,
+                                  scale=round((after-before)*(1 if verb == "up" else -1)/value, 2)))
+            pending, before = None, after
+        elif row["event"] == "command" and row["command"].split()[0] in ("up", "down"):
+            pending = row
+        elif row["event"] == "decision" and found is None and row["phase"] != "search":
+            found = before
+    airborne = [r for r in rows if r["event"] == "observe" and r["tag"] not in ("ground", "takeoff", "climb")]
+    heights = [h for h in (height_cm(r["state"]) for r in airborne) if h is not None]
+    implied = [h for h in (target_height_cm(r, config) for r in airborne) if h is not None]
+    seen = [r for r in airborne if r["box"] is not None]
+    taped = start.get("target_height_cm")
+    out = dict(free_height=config.free_height, moves=moves, found_at_height_cm=found,
+               height_range_cm=[min(heights), max(heights)] if heights else None,
+               implied_target_height_cm=None, taped_target_height_cm=taped, implied_minus_taped_cm=None,
+               final_ey=round(seen[-1]["box"][1]-.5, 3) if seen else None,
+               final_height_cm=heights[-1] if heights else None)
+    if implied:
+        middle = sorted(implied)[len(implied)//2]
+        out["implied_target_height_cm"] = dict(n=len(implied), median=round(middle, 1), min=round(min(implied), 1),
+                                               max=round(max(implied), 1))
+        if taped is not None:
+            out["implied_minus_taped_cm"] = round(middle-taped, 1)
+    return out
 
 
 def print_summary(summary, echo=print):
@@ -179,18 +267,28 @@ def print_summary(summary, echo=print):
          f"{summary['planner_commands']} planner commands, {summary['seconds_after_takeoff']} s after takeoff")
     echo(f"commands by phase: {summary['commands_by_phase']}")
     echo(f"waits: {summary['waits']}; closest ToF {summary['min_tof_m']}; final {summary['final']}")
+    v = summary["vertical"]
+    planned = [f"{m['command']} {m['from_cm']:.0f}->{m['to_cm']:.0f}" for m in v["moves"] if m["kind"] != "climb"]
+    echo(f"height: flown {v['height_range_cm']} cm, target found at {v['found_at_height_cm']} cm, "
+         f"final {v['final_height_cm']} cm with the box {v['final_ey']} from the image center (+ = below)")
+    echo(f"vertical steps after the climb: {planned or 'none'}")
+    echo(f"print center implied by the hovers: {v['implied_target_height_cm']}; taped {v['taped_target_height_cm']}"
+         f" cm; implied - taped {v['implied_minus_taped_cm']} cm")
 
 
 # -- simulation ------------------------------------------------------------------------------------
 def simulate_episode(seed, plan, config=None, noise=None, log_dir=None):
     """One stepsim.scenario start through the full flight loop; true final pose scored as in stepsim."""
     from .stepsim import final_metrics, scenario
-    s = scenario(seed)
+    free = (config or approach_config()).free_height
+    s = scenario(seed, free)
     plan = replace(plan, label=s["label"])
     x, y, _, heading = s["pose"]
-    aircraft = SimAircraft(seed+1_000_000, plan, noise, pose=(x, y, heading))
+    aircraft = SimAircraft(seed+1_000_000, plan, noise, pose=(x, y, heading), prints=s["prints"])
     recorder = Recorder(log_dir, aircraft.clock, save_frames=False) if log_dir else MemoryRecorder(aircraft.clock)
     flight = ApproachFlight(aircraft, plan, recorder, config, clock=aircraft.clock, echo=lambda *a, **k: None)
+    recorder.write(dict(event="start", mode="simulate", seed=seed, plan=asdict(plan), planner=asdict(flight.config),
+                        target_height_cm=round(100*aircraft.target.z, 1)))
     outcome = flight.run(confirm=lambda text: True)
     recorder.close()
     row = dict(seed=seed, label=s["label"], start_distance_m=round(s["distance_m"], 3),
@@ -198,7 +296,7 @@ def simulate_episode(seed, plan, config=None, noise=None, log_dir=None):
                outcome=outcome, commands=flight.planner.commands, observations=flight.observations,
                time_s=round(aircraft.world.time, 1), squared=flight.planner.squared,
                **final_metrics(aircraft.world, aircraft.target, outcome, flight.config.stand_off_m,
-                               flight.config.minimum_m))
+                               flight.config.minimum_m, free, aircraft.hover_z))
     return row, flight, recorder
 
 
@@ -206,7 +304,7 @@ def simulate(seeds, out, plan=None, config=None, noise=None, keep_logs=5, echo=p
     from .stepsim import summarize_results
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
-    plan = plan or approach_plan()
+    plan = plan or approach_plan(config)
     rows = []
     for k, seed in enumerate(seeds):
         log_dir = out/f"episode-{seed}" if k < keep_logs else None
@@ -241,14 +339,26 @@ def main(argv=None):
         p.add_argument("--stand-off-m", type=float, default=STAND_OFF_M)
         p.add_argument("--minimum-m", type=float, default=MINIMUM_M,
                        help="planner minimum range; the flight aborts 3 cm inside it")
-        p.add_argument("--max-seconds", type=float, default=240.)
+        p.add_argument("--max-seconds", type=float, default=None, help="default 240, with --free-height 300")
+        p.add_argument("--free-height", action="store_true",
+                       help="the print may hang at any height: search on height levels, then align on the box")
+        p.add_argument("--search-heights", type=float, nargs="+", default=[170., 110.], metavar="CM",
+                       help="free height: flight heights searched with one full turn each, in this order")
+        p.add_argument("--min-height-cm", type=float, default=60., help="free height: lowest planner flight height")
+        p.add_argument("--max-height-cm", type=float, default=190.,
+                       help="free height: highest planner flight height; keep 50 cm below the ceiling")
+        p.add_argument("--min-battery-takeoff", type=int, default=None,
+                       help="refuse takeoff below this battery percentage (default 40, with --free-height 50)")
     sim.add_argument("--height-cm", type=float, default=154., help="test-world prints are centered at 145 cm")
     sim.add_argument("--episodes", type=int, default=300)
     sim.add_argument("--seed", type=int, default=60000)
     sim.add_argument("--noise", help="JSON of stepsim Noise fields, e.g. configs/tt_step_noise_measured.json")
     sim.add_argument("--keep-logs", type=int, default=5, help="write flight.jsonl for the first N episodes")
     fly.add_argument("--height-cm", type=float, default=160.,
-                     help="flight height by downward ToF: about the print center + 100 x stand-off x tan 10.5")
+                     help="flight height by downward ToF: about the print center + 100 x stand-off x tan 10.5"
+                          " (not with --free-height, which starts on the first search level)")
+    fly.add_argument("--target-height-cm", type=float, default=None,
+                     help="tape-measured print-center height; logged for the summary, never used for control")
     fly.add_argument("--class-name", default=None, help="target label (default cup); not with --listen")
     fly.add_argument("--listen", action="store_true",
                      help="after the checklist, ask for the target by voice (laptop microphone) or typing")
@@ -259,6 +369,10 @@ def main(argv=None):
     fly.add_argument("--confidence", type=float, default=.25,
                      help="detector threshold; search candidates below the planner's 0.45 are centered and re-checked")
     fly.add_argument("--imgsz", type=int, default=640, help="YOLO input size; small targets are also searched in crops")
+    fly.add_argument("--far-weights", default=None,
+                     help="second model used while the target is unseen or small, in place of the crops "
+                          "(models/yolo11m.pt: the November 24 cup at 2.3 m in 17 of 18 frames, against 2)")
+    fly.add_argument("--far-imgsz", type=int, default=960, help="input size of the --far-weights model")
     fly.add_argument("--host", default="192.168.10.1")
     fly.add_argument("--no-frames", action="store_true", help="do not save observed frames as JPEG")
     show.add_argument("log")
@@ -270,11 +384,25 @@ def main(argv=None):
         return 0
     if Path(a.out).exists():
         parser.error(f"{a.out} already exists; logs are never overwritten, choose a new --out folder")
+    if a.max_seconds is None:
+        a.max_seconds = 300. if a.free_height else 240.
     if not (.30 <= a.minimum_m <= a.stand_off_m-.12 and a.stand_off_m <= 1. and 80 <= a.height_cm <= 200
             and 60 <= a.max_seconds <= 600):
         parser.error("need 0.30 <= minimum <= stand-off - 0.12, stand-off <= 1.0 m, 80-200 cm and 60-600 s")
     config = approach_config(stand_off_m=a.stand_off_m, minimum_m=a.minimum_m)
     plan = approach_plan(height_cm=a.height_cm, max_seconds=a.max_seconds, min_tof_m=a.minimum_m-.03)
+    if a.free_height:
+        if not (50 <= a.min_height_cm and a.min_height_cm+40 <= a.max_height_cm <= 200 and 1 <= len(a.search_heights) <= 3
+                and all(a.min_height_cm <= h <= a.max_height_cm for h in a.search_heights)):
+            parser.error("need 50 <= min-height, min-height + 40 <= max-height <= 200 cm, and 1-3 search heights "
+                         "inside those limits")
+        config = replace(config, free_height=True, search_heights_cm=tuple(a.search_heights),
+                         min_height_cm=a.min_height_cm, max_height_cm=a.max_height_cm, **FREE_SEARCH)
+        plan = approach_plan(config, max_seconds=a.max_seconds, min_tof_m=a.minimum_m-.03)
+    if a.min_battery_takeoff is not None:
+        if not plan.min_battery+10 <= a.min_battery_takeoff <= 100:
+            parser.error(f"need {plan.min_battery+10} <= min-battery-takeoff <= 100: the flight lands at {plan.min_battery}%")
+        plan = replace(plan, min_battery_takeoff=a.min_battery_takeoff)
     if a.mode == "simulate":
         seeds = list(range(a.seed, a.seed+a.episodes))
         if a.episodes < 1 or seeds[0] < RESERVED_SEEDS.stop and seeds[-1] >= RESERVED_SEEDS.start:
@@ -301,7 +429,8 @@ def main(argv=None):
         except RuntimeError as exc:
             parser.error(str(exc))
     plan = replace(plan, label=a.class_name or (next(iter(vocabulary)) if vocabulary else "cup"))
-    aircraft = TelloAircraft(a.host, a.weights, plan.label, a.confidence, a.imgsz)
+    aircraft = TelloAircraft(a.host, a.weights, plan.label, a.confidence, a.imgsz, far_weights=a.far_weights,
+                             far_imgsz=a.far_imgsz)
     if vocabulary and not set(vocabulary) <= aircraft.labels:
         aircraft.close()
         parser.error(f"vocabulary labels {sorted(set(vocabulary)-aircraft.labels)} are not detector classes")
@@ -309,7 +438,9 @@ def main(argv=None):
     try:
         recorder = Recorder(a.out, save_frames=not a.no_frames)
         recorder.write(dict(event="start", mode="fly", plan=asdict(plan), planner=asdict(config),
-                            weights=Path(a.weights).name, confidence=a.confidence,
+                            weights=Path(a.weights).name, confidence=a.confidence, imgsz=a.imgsz,
+                            far_weights=Path(a.far_weights).name if a.far_weights else None, far_imgsz=a.far_imgsz,
+                            target_height_cm=a.target_height_cm,
                             voice=dict(recognizer="vosk grammar", models=a.voice_models) if a.listen else None))
         ApproachFlight(aircraft, plan, recorder, config, choose_target=chooser).run(confirm=terminal_confirm)
     finally:

@@ -18,7 +18,8 @@ Safety: every command passes an allowlist (no rc, go, flip, motoron or emergency
 moves up to 100 cm, turns up to 90 degrees). The aircraft stops and lands on Ctrl+C,
 forward ToF under 0.55 m, battery under 25%, a stale state stream, height outside
 0.4-2.3 m, a lost target, repeated errors or timeouts, and the time limit. A forward
-step that would end under 0.55 m by ToF is refused. If this program dies, the
+step that would end under 0.55 m by ToF is refused, and so is a vertical step that
+would end within 10 cm of the height limits. If this program dies, the
 aircraft lands by itself 15 s after its last command (Tello SDK behaviour).
 """
 from dataclasses import asdict, dataclass, replace
@@ -339,6 +340,12 @@ class FlightSession:
         if command.startswith("forward ") and self.last is not None and self.last["tof_m"] is not None:
             if self.last["tof_m"]-check_command(command)[1]/100 < p.min_tof_m:
                 raise Abort("forward_blocked")
+        if command.startswith(("up ", "down ")) and self.last is not None:
+            height = height_cm(self.last["state"])
+            if height is not None:
+                end = height+check_command(command)[1]*(1 if command.startswith("up") else -1)
+                if not p.min_height_cm+10 <= end <= p.max_height_cm-10:
+                    raise Abort(f"vertical_blocked: {command} from {height:.0f} cm")
         start = self.clock()
         self.last_sent = command
         reply = self.a.send(command, command_timeout(command, p.speed_cm_s))
@@ -363,7 +370,8 @@ class FlightSession:
     def observe(self, tag):
         raw = self.a.observe(self.p.frames)
         state = raw["state"]
-        obs = summarize(raw["frames"], raw["tof"], self.p.label, yaw_deg=state.get("yaw"))
+        obs = summarize(raw["frames"], raw["tof"], self.p.label, yaw_deg=state.get("yaw"),
+                        height_cm=height_cm(state))
         self.observations += 1
         row = dict(event="observe", n=self.observations, tag=tag,
                    frames=[[[d[0]]+[round(float(v), 4) for v in d[1:6]] for d in f] for f in raw["frames"]],
@@ -371,7 +379,9 @@ class FlightSession:
                    tof_answered=raw["tof_answered"], state=state,
                    box=None if obs.box is None else [round(float(v), 4) for v in obs.box],
                    seen=round(obs.seen, 2), tof_m=None if obs.tof is None else round(float(obs.tof), 4),
-                   yaw=obs.yaw_deg, conf=None if obs.conf is None else round(float(obs.conf), 3))
+                   yaw=obs.yaw_deg, conf=None if obs.conf is None else round(float(obs.conf), 3),
+                   height_cm=obs.height_cm,
+                   glimpse=None if obs.glimpse is None else [round(float(v), 4) for v in obs.glimpse])
         if "truth" in raw:
             row["truth"] = raw["truth"]
         if "detection" in raw:
@@ -412,7 +422,7 @@ class FlightSession:
         self.guard(obs)
         box = obs["box"]
         self.echo(f"{'':10}box {'none' if box is None else f'cx {box[0]:.3f} cy {box[1]:.3f} h {box[3]:.3f}'}"
-                  f" | ToF {obs['tof_m']} | yaw {obs['yaw']}")
+                  f" | ToF {obs['tof_m']} | yaw {obs['yaw']} | height {obs['height_cm']}")
         return reply, obs
 
 
@@ -576,7 +586,8 @@ class CalibrationFlight(FlightSession):
 class TelloAircraft:
     """The delivered TT: FlightLink commands, UDP 8890 state, H.264 video and a YOLO detector."""
 
-    def __init__(self, host, weights, label, confidence=.45, imgsz=640, tile_below_h=.2):
+    def __init__(self, host, weights, label, confidence=.45, imgsz=640, tile_below_h=.2, far_weights=None,
+                 far_imgsz=960):
         from .tof_bench import StateListener
         from .vision import YOLODetector
         # While the target is unseen or small (box under tile_below_h of the frame height), each
@@ -584,9 +595,17 @@ class TelloAircraft:
         # On November 13-15 frames a single pass at 960 scored a cup at 1.8 m (frame edge) 0.08-0.66
         # and at 2.5 m 0.04-0.07; full frame + crops at 640 scored 0.80-0.85 and median 0.37.
         self.detector = YOLODetector(weights, label, confidence, imgsz)   # load weights before any network use
+        # far_weights: a second model that replaces the crops while the target is unseen or small.
+        # On the November 24 frames (cup print at 2.3 m) YOLO11s on frame + crops at 640 found the
+        # cup in 2 of 18 frames and YOLO11m in one pass at 960 in 17 (0.28 s and 0.31 s per frame
+        # on the flight laptop). The first model still sees every frame: it is the one flown close
+        # to the print, and YOLO11m lost a cup cut by the top edge on a November 16 arrival.
+        self.far = YOLODetector(far_weights, label, confidence, far_imgsz) if far_weights else None
         self.tile_below_h, self.wide = tile_below_h, True
         # The first YOLO call takes seconds on a CPU; pay it here, not inside the first observation.
-        self.detector.detect(np.zeros((720, 960, 3), np.uint8), 0., 0)
+        for detector in (self.detector, self.far):
+            if detector:
+                detector.detect(np.zeros((720, 960, 3), np.uint8), 0., 0)
         self.link = FlightLink(host)
         try:
             self.listener = StateListener()
@@ -606,13 +625,16 @@ class TelloAircraft:
 
     @property
     def labels(self):
-        return set(self.detector.model.names.values())
+        labels = set(self.detector.model.names.values())
+        return labels & set(self.far.model.names.values()) if self.far else labels
 
     def set_label(self, label):
         """Retarget the detector, e.g. after the operator named the print."""
         if label not in self.labels:
             raise Abort(f"unknown_label: {label}")
         self.detector.label = label
+        if self.far:
+            self.far.label = label
 
     def start(self):
         from .video import LatestVideo
@@ -644,7 +666,10 @@ class TelloAircraft:
                 time.sleep(.005)
                 continue
             self.last_frame_id = sample.frame_id
-            if self.wide:
+            if self.wide and self.far:
+                detections = (self.far.detect(sample.image, sample.captured_at, sample.frame_id)
+                              + self.detector.detect(sample.image, sample.captured_at, sample.frame_id))
+            elif self.wide:
                 detections = detect_tiled(self.detector, sample.image, sample.captured_at, sample.frame_id)
             else:
                 detections = self.detector.detect(sample.image, sample.captured_at, sample.frame_id)
@@ -660,7 +685,7 @@ class TelloAircraft:
                 continue
             answered += 1
             tof.append(parse_ext_tof(reply, start).distance_m)
-        mode = "full+tiles" if self.wide else "full"
+        mode = ("full+far" if self.far else "full+tiles") if self.wide else "full"
         heights = [max((d for d in f if d[0] == self.detector.label), key=lambda d: d[5])[4]
                    for f in frames if any(d[0] == self.detector.label for d in f)]
         self.wide = not (len(heights) >= len(frames)/2 and heights and float(np.median(heights)) >= self.tile_below_h)
@@ -676,18 +701,19 @@ class TelloAircraft:
 class SimAircraft:
     """Rehearsal: the same flight against objectpilot.stepsim's geometric test world. No network."""
 
-    def __init__(self, seed, plan, noise=None, pose=None):
-        """pose: (x, y, heading_rad) start on the floor; default: square in front of the print at start_m."""
+    def __init__(self, seed, plan, noise=None, pose=None, prints=None):
+        """pose: (x, y, heading_rad) start on the floor; default: square in front of the print at start_m.
+        prints: the wall prints; default: stepsim.default_prints(), all centered at 1.45 m."""
         from .stepsim import StepWorld, default_prints
         rng = np.random.default_rng(seed)
-        prints = default_prints()
+        prints = prints or default_prints()
         target = next(t for t in prints if t.label == plan.label)
         if pose is None:
             pose = (-plan.start_m, target.y+rng.normal(0, .05), math.radians(rng.normal(0, 3)))
         pose = (pose[0], pose[1], 0., pose[2])
         self.target = target
         self.world = StepWorld(rng, pose, prints, noise=noise, frames=plan.frames, speed_cm_s=plan.speed_cm_s)
-        self.rng, self.airborne, self.battery = rng, False, 88.
+        self.rng, self.airborne, self.battery, self.hover_z = rng, False, 88., None
 
     def clock(self):
         return self.world.time
@@ -708,9 +734,11 @@ class SimAircraft:
             return "30"
         if command == "takeoff":
             w.z, self.airborne = .85+self.rng.normal(0, .05), True
+            w.z_low = w.z_high = w.z
             w.time += 6.
             return "ok"
         if command == "land":
+            self.hover_z = w.z                      # height before landing, for the final metrics
             w.z, self.airborne = 0., False
             w.time += 4.
             return "ok"

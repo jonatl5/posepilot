@@ -1,10 +1,13 @@
 """Geometric test world for the stop-and-go planner. NOT a validated flight model.
 
 The aircraft is assumed to hover between commands, so a command changes the pose
-and the pose fixes the target box through a pinhole camera. The camera is fitted
-to the November 5-7 TT cup stand clips (height x distance = 0.328 + 0.018 margin,
-width x distance about 0.19, 10.5 degree downward tilt, 32 x 54 degree video FOV)
-and the ToF model to the whiteboard bench. Command accuracy, detection versus
+and the pose fixes the target box through a pinhole camera. The camera is the SDK
+stream (960x720, 4:3): 54 degrees horizontal from the November 13 flight turns,
+41.8 degrees vertical, tilted down 11.5 degrees, fitted to 89 hovers of the
+November 13-16 flights (box height x ToF range = 0.246). The November 5-7 stand
+clips were Tello-app recordings (1280x720, a 16:9 crop: 32 degrees vertical,
+height x distance = 0.328 + 0.018 margin); app_camera() keeps that model for
+stand_check(). The ToF model is the whiteboard bench. Command accuracy, detection versus
 viewing angle and the bottle/bag print sizes are assumptions until the step calibration
 flight (objectpilot.step_flight, research/STEP_FLIGHT.md) measures them; pass its
 noise.json with --noise.
@@ -29,9 +32,9 @@ RESERVED_SEEDS = range(10000, 60000)   # PID/PPO diagnostic, tuning, validation 
 @dataclass
 class Camera:
     hfov_deg: float = 54.0
-    vfov_deg: float = 32.0
-    tilt_deg: float = 10.5
-    box_margin: float = .018
+    vfov_deg: float = 41.8
+    tilt_deg: float = 11.5
+    box_margin: float = .003
 
     def project(self, pose, point):
         """(u, v, depth) of a world point, u to the right and v down; None behind the camera."""
@@ -64,6 +67,11 @@ class Camera:
                     depth=sum(c[2] for c in corners)/4)
 
 
+def app_camera():
+    """Tello-app 1280x720 recording, as measured on the stand on November 5-7."""
+    return Camera(vfov_deg=32., tilt_deg=10.5, box_margin=.018)
+
+
 @dataclass
 class Print:
     label: str
@@ -73,11 +81,11 @@ class Print:
     height: float
 
 
-def default_prints():
+def default_prints(heights=(1.45, 1.45, 1.45)):
     # Cup from the stand fit (0.328 * 2 tan 16 deg tall, 0.19 * 2 tan 27 deg wide).
     # Bottle and bag sizes are placeholders until their prints are measured.
-    return [Print("bottle", -1.0, 1.45, .09, .20), Print("cup", 0., 1.45, .194, .188),
-            Print("bag", 1.0, 1.45, .17, .19)]
+    return [Print("bottle", -1.0, heights[0], .09, .20), Print("cup", 0., heights[1], .194, .188),
+            Print("bag", 1.0, heights[2], .17, .19)]
 
 
 @dataclass
@@ -112,6 +120,7 @@ class StepWorld:
         self.frames, self.speed = frames, speed_cm_s
         self.time = 0.
         self.min_clearance = -self.x
+        self.z_low = self.z_high = self.z
         self.imu_bias = 0.
 
     @property
@@ -181,6 +190,7 @@ class StepWorld:
         cross = r.normal(0, .01+n.move_cross_sd*value/100)
         if verb in ("up", "down"):
             self.z += metres if verb == "up" else -metres
+            self.z_low, self.z_high = min(self.z_low, self.z), max(self.z_high, self.z)
         else:
             fx, fy = math.cos(self.heading), math.sin(self.heading)
             rx, ry = -fy, fx
@@ -194,29 +204,40 @@ class StepWorld:
         return "ok"
 
 
-def scenario(seed):
-    """Start pose and requested label for one seed: 1.5-3.2 m from the print, up to 50 degrees off its normal."""
+FREE_HEIGHTS_M = (.60, 1.75)     # print centers in free-height scenarios
+
+
+def scenario(seed, free_height=False):
+    """Start pose and requested label for one seed: 1.5-3.2 m from the print, up to 50 degrees off its normal.
+
+    free_height: every print hangs at its own height within FREE_HEIGHTS_M (a separate random
+    stream, so the start poses are those of the fixed-height scenarios).
+    """
     r = np.random.default_rng(seed)
     prints = default_prints()
+    if free_height:
+        prints = default_prints(np.random.default_rng(seed+2_000_000).uniform(*FREE_HEIGHTS_M, 3).tolist())
     target = prints[int(r.integers(len(prints)))]
     distance = float(r.uniform(1.5, 3.2))
     view = math.radians(float(r.uniform(-50, 50)))
     x, y = -distance*math.cos(view), target.y-distance*math.sin(view)
     bearing = math.atan2(target.y-y, -x)
     offset = math.radians(float(r.uniform(-180, 180) if r.random() < .4 else r.uniform(-25, 25)))
-    return dict(seed=seed, label=target.label, target=target, distance_m=distance,
+    return dict(seed=seed, label=target.label, target=target, prints=prints, distance_m=distance,
                 view_deg=math.degrees(view), heading_offset_deg=math.degrees(offset),
                 pose=(x, y, float(r.normal(1.60, .03)), bearing+offset))
 
 
 def run_episode(seed, config=None, camera=None, noise=None, imu=True, keep_log=False):
-    s = scenario(seed)
-    world = StepWorld(np.random.default_rng(seed+1_000_000), s["pose"], camera=camera, noise=noise)
-    planner = StepPlanner(replace(config or StepConfig(), label=s["label"]))
+    config = config or StepConfig()
+    s = scenario(seed, config.free_height)
+    world = StepWorld(np.random.default_rng(seed+1_000_000), s["pose"], s["prints"], camera=camera, noise=noise)
+    planner = StepPlanner(replace(config, label=s["label"]))
     log = []
     while True:
         frames, replies = world.observe()
-        obs = summarize(frames, replies, s["label"], yaw_deg=world.imu_yaw() if imu else None)
+        obs = summarize(frames, replies, s["label"], yaw_deg=world.imu_yaw() if imu else None,
+                        height_cm=float(round(world.z*100)))
         decision = planner.decide(obs)
         reply = None
         if decision.command and not decision.outcome:
@@ -227,26 +248,38 @@ def run_episode(seed, config=None, camera=None, noise=None, imu=True, keep_log=F
                             command=decision.command, reply=reply,
                             box=None if obs.box is None else [round(v, 3) for v in obs.box],
                             tof=None if obs.tof is None else round(obs.tof, 3),
-                            x=round(world.x, 3), y=round(world.y, 3),
+                            x=round(world.x, 3), y=round(world.y, 3), z=round(world.z, 3),
                             heading_deg=round(math.degrees(world.heading), 1)))
         if decision.outcome:
             break
     result = dict(seed=seed, label=s["label"], start_distance_m=round(s["distance_m"], 3),
                   start_view_deg=round(s["view_deg"], 1), start_heading_offset_deg=round(s["heading_offset_deg"], 1),
                   outcome=planner.outcome, commands=planner.commands, observations=planner.observations,
-                  time_s=round(world.time, 1), **final_metrics(world, s["target"], planner.outcome),
+                  time_s=round(world.time, 1),
+                  **final_metrics(world, s["target"], planner.outcome, config.stand_off_m, config.minimum_m,
+                                  config.free_height),
                   squared=planner.squared)
     return (result, log) if keep_log else result
 
 
-def final_metrics(world, target, outcome, stand_off_m=.65, minimum_m=.40):
-    """True final pose against the print, and the success rule used for every result table."""
+def final_metrics(world, target, outcome, stand_off_m=.65, minimum_m=.40, free_height=False, z=None):
+    """True final pose against the print, and the success rule used for every result table.
+
+    height_error_m: lens height above the height that puts the print center on the image center
+    at the stand-off. It counts toward success (8 cm, like the offset) only with free_height.
+    z: final hover height if the aircraft has landed since (default: the world's height).
+    """
+    z = world.z if z is None else z
     heading_error = math.degrees(math.atan2(math.sin(world.heading), math.cos(world.heading)))
+    level = target.z+stand_off_m*math.tan(math.radians(world.camera.tilt_deg))
     metrics = dict(perpendicular_m=round(-world.x, 3), lateral_m=round(world.y-target.y, 3),
-                   heading_error_deg=round(heading_error, 1), min_clearance_m=round(world.min_clearance, 3))
+                   heading_error_deg=round(heading_error, 1), min_clearance_m=round(world.min_clearance, 3),
+                   target_height_m=round(target.z, 3), height_error_m=round(z-level, 3),
+                   min_height_m=round(world.z_low, 3), max_height_m=round(world.z_high, 3))
     metrics["success"] = bool(outcome == "arrived" and abs(metrics["perpendicular_m"]-stand_off_m) <= .08
                               and abs(metrics["lateral_m"]) <= .08 and abs(heading_error) <= 8
-                              and world.min_clearance >= minimum_m)
+                              and world.min_clearance >= minimum_m
+                              and (not free_height or abs(metrics["height_error_m"]) <= .08))
     return metrics
 
 
@@ -258,6 +291,10 @@ VARIANTS = {
     "steps_2x_error": dict(noise=dict(move_scale_sd=.16, move_cross_sd=.06, yaw_scale_sd=.06, yaw_sd_deg=2.)),
     "detections_70pct": dict(noise=dict(detect_scale=.7)),
     "tof_3x_noise": dict(noise=dict(tof_sd_m=.006, tof_oblique_excess=.7, tof_dropout=.05)),
+    # Prints at 0.60-1.75 m; the planner searches on height levels and aligns its height on the box.
+    "free_height": dict(config=dict(free_height=True)),
+    "free_height_tilt_wrong_3deg": dict(config=dict(free_height=True), camera=dict(tilt_deg=14.5)),
+    "free_height_size_k_wrong_25pct": dict(config=dict(free_height=True, size_k=.3075)),
 }
 
 
@@ -286,6 +323,8 @@ def summarize_results(rows, stand_off_m=.65):
                 outcomes=outcomes, success_by_start_view=by_view,
                 arrived_median_abs_heading_error_deg=median("heading_error_deg", arrived),
                 arrived_median_abs_lateral_m=median("lateral_m", arrived),
+                arrived_median_abs_height_error_m=median("height_error_m", arrived),
+                height_range_m=[min(r["min_height_m"] for r in rows), max(r["max_height_m"] for r in rows)],
                 arrived_median_abs_distance_error_m=(round(sorted(abs(r["perpendicular_m"]-stand_off_m) for r in arrived)[len(arrived)//2], 3)
                                                      if arrived else None),
                 median_commands=sorted(r["commands"] for r in rows)[len(rows)//2],
@@ -297,7 +336,7 @@ def stand_check():
     """Model box versus the measured cup stand clips (lens 1.60 m, cup center 1.40 m, heading 0)."""
     measured = {0.8: (.2341, .4285, .110), 1.0: (.1829, .3433, .027), 1.2: (.1490, .2832, -.097),
                 2.0: (.0976, .1869, -.147), 2.5: (.0760, .1497, -.220), 3.0: (.0658, .1277, -.237)}
-    camera, cup = Camera(), Print("cup", 0., 1.40, .194, .188)
+    camera, cup = app_camera(), Print("cup", 0., 1.40, .194, .188)
     rows = []
     for d, (w, h, ey) in measured.items():
         b = camera.box((-d, 0., 1.60, 0.), cup)
