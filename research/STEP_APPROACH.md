@@ -1,5 +1,7 @@
 # Planner approach flight
 
+Status, December 3, 2026, evening: the arrival took 77 s from the climb to the stand-off, more of it in looking than in moving. `--fast` (one long step from far away, shorter looks) is built and simulated and has not flown; see [where the time went](#december-3-where-the-time-went-and---fast).
+
 Status, December 3, 2026: the free-height flight with the far model arrived on its first complete attempt (`runs/free-2026-11-24/03-93cm-2.3m-part2`); see [the December 3 flight](#december-3-the-changed-flight-arrived).
 
 Status, November 24, 2026: `--free-height` (search on height levels, then height alignment on the box) flew once and found nothing: the cup print, 2.3 m away, was in view on both levels and YOLO11s scored it under the threshold in all but 2 frames. The detection far from the print, the search order and the handling of a print seen in few frames were changed the same day and have not flown; see [Free height](#free-height-november-24-2026). The SDK stream turned out to have a 41.8 degree vertical field of view, not the 32 degrees of the app recordings.
@@ -35,13 +37,14 @@ python -m objectpilot.step_approach summary runs/approach-01/flight.jsonl
 Options:
 - both modes: `--stand-off-m` (0.50) and `--minimum-m` (0.35); the flight aborts 3 cm inside the minimum, and the stand-off must be at least 12 cm beyond the minimum. Also `--max-seconds` (240).
 - both modes: `--min-battery-takeoff` (40, with `--free-height` 50; at least 35).
+- both modes: `--fast` (one forward step of up to 100 cm at 50 cm/s while the print is far, coarse centering and levelling there, looks that end after three agreeing frames; see December 3). In `fly` the shorter looks need `--far-weights`.
 - `fly`: `--confidence` (0.25: the detector threshold for search candidates; the planner still confirms at 0.45), `--imgsz` (640), `--far-weights` and `--far-imgsz` (a second model for the unseen or small target, see the November 24 flight) and `--no-frames`.
 - `simulate`: `--episodes`, `--seed` (60000 or higher), `--noise`, `--height-cm` (154 for the test world's 145 cm prints) and `--keep-logs`.
 
 `fly` writes:
 - `flight.jsonl`: every command with the planner's phase and reason, every planner decision, observation and state packet
 - the observed frames
-- `summary.json`: outcome, commands by phase and reason, waits, the closest ToF reading, and the final box, range and yaw
+- `summary.json`: outcome, commands by phase and reason, waits, the closest ToF reading, the final box, range and yaw, and `time`: the seconds spent in commands and in the looks after them
 
 ## Free height (November 24, 2026)
 
@@ -122,6 +125,49 @@ Replayed through the detectors and the planner (`runs/free-height/replay_views.p
 - The hovers imply a print center of 87.6 cm (13 hovers, 86.7-88.9) against the taped 93 cm. On November 13-16 the implied height was 3-6 cm above the tape, so this is not one fixed offset; the tilt and the tape reading are still not separated.
 - Box height x ToF at arrival: 0.444 x 0.512 = 0.227, against 0.246 at 0.8-1.2 m.
 
+### December 3: where the time went, and `--fast`
+
+The arrival was slow to watch. From the end of the climb to the stand-off it took 77 s (`summary.json`, `time`):
+
+| | Count | Seconds |
+|---|---|---|
+| Commands | 23 | 35.2 |
+| Looks after them | 25 | 41.4 |
+| of them with the print small or unseen (both models on every frame) | 11 | 29.0 |
+
+- The planner's own decision takes under a millisecond. The time between two commands is the look: 0.5 s to settle, six frames through the detectors, six ToF replies.
+- A look with the print small took 2.6 s (six frames through YOLO11m at 960 and YOLO11s at 640, 0.37 s each); with the print large, 0.95 s.
+- A move took about 0.9 s + distance / 32 cm/s at the flown `speed 30`; a turn about 0.45 s + angle / 50 degrees/s.
+- From 2.9 m (by the box height) the planner flew `forward 50` three times with a look after each before the forward ToF read a range.
+- Eight of the 23 commands (about 21 s) were corrections near the wall under the SDK's 20 cm minimum, flown as an overshoot and a return.
+
+`--fast` changes three things. Without the option the flight is as flown.
+
+1. **Shorter looks while the print is small** (`fly`, with `--far-weights`). Once one frame holds the target, the far model follows it in a 640x480 crop around the last box in place of the whole frame at 960: 0.13 s per frame. A crop without the target sends that frame through both models again. The look ends after three frames that agree (the box within 0.03 of the frame in position and 15% in height, confidence 0.45 or more); otherwise it uses all six. The look after takeoff uses one frame. The ToF replies and the 0.5 s settle are unchanged.
+2. **One long forward step from far away.** With the box whole, in every frame of the look, and the label `cup` (the print 0.246 was measured on), the planner flies to where the forward ToF takes over: `0.246 / box height - 1.20 m`, at most 100 cm (the allowlist's limit), when that is longer than the usual 50/40/25 cm. Forward steps of 60 cm or more fly at `speed 50`; the flight layer sends `speed 30` again before any other move and aborts (`speed_not_restored`) if that is refused.
+3. **Coarse aim before the range is known.** Before a forward step without ToF range, yaw centering within 0.10 of the frame (was 0.05) and height within 12% of the range (was 6%). The final phase levels and centers as before. On December 3 a 13 cm height error at 1.9 m cost `down 33` + `up 20`.
+
+Checked without flying:
+
+- **The December 3 frames through the new look** (`runs/free-height/replay_observe.py`, local, real models): ten of the eleven small-print looks end after three or four frames, 0.6-1.0 s of detection against 2.1-3.3 s; 18.8 s of detection over the flight's looks, against 38.0 s. The boxes agree within 0.01 in ten looks. In the eleventh the detectors gave two boxes for the print, the cup (height 0.080) and a taller one (0.133): as flown the taller one won, in the crop the cup, as in the looks before and after it (0.083-0.086). That look used all six frames because they did not agree.
+- **Simulation**, full flight loop, seeds 60000-60599, flight-measured noise, free height. The time is an estimate from the timings above (1.25 s for a shortened look), not the simulator's clock:
+
+| Variant | Success | Commands (median) | Estimated time (median, 90th percentile) | Closest to the wall |
+|---|---|---|---|---|
+| As flown | 97.3% | 26 | 80 s, 115 s | 0.315 m |
+| `--fast` | 97.2% | 24 | 70 s, 102 s | 0.374 m |
+| `--fast`, the 0.246 rule reading 25% long | 97.5% | 24 | 68 s, 109 s | 0.392 m |
+| `--fast`, moves 10% long | 97.0% | 23 | 66 s, 105 s | 0.342 m |
+| As flown, moves 10% long | 96.7% | 24 | 73 s, 113 s | 0.330 m |
+| `--fast`, both errors | 97.8% | 24 | 70 s, 106 s | 0.323 m |
+
+- The long step is sized so that a range 25% short of the estimate and a step 15% long still end 0.5 m from the wall. The December 3 arrival gave 0.227 for box height x ToF: the rule reads about 8% long.
+- For a start like December 3 (2.9 m by the box height, the print 40 degrees to the side) the estimate is 52-55 s in place of 77 s.
+
+Tried and left out: a lateral tolerance of 6 cm in place of 4 (simulated success 97.0% to 92.3%), a height tolerance of 7 cm in place of 5 (1 s), a settle shorter than 0.5 s (the first frame after the settle is still off by 0.005 of the frame in the median, five times the noise of the later frames).
+
+Not built: no look between the two moves of an overshoot-and-return pair (about 1 s per pair), small sideways and vertical corrections in one `go x y z` command, and a range from how much the box grows over a known forward step, which a real object without a measured 0.246 will need.
+
 ### What the November 13-16 logs say about the camera and the height
 
 89 hovers with a complete box, forward ToF and downward ToF (analysis scripts: local, under the ignored `runs/free-height/`):
@@ -161,6 +207,7 @@ Every flight with `--far-weights models/yolo11m.pt`. Tape-measure the print cent
 | 3 | the same | 1.8 m, turned away | The long way round: 6 or 7 views |
 | 4 | about 65 cm | 1.5 m in front, facing the wall | Out of view from 170 cm: twelve views, descent to 110 cm, second level (battery 70% or more) |
 | 5 | about 150-170 cm (170 only under a ceiling above 240 cm) | 2 m in front | Climb after the search |
+| 6 | the cup as it hangs | the December 3 spot, with `--fast` | The same flight against 77 s: one `forward` of 60-100 cm at `speed 50`, `+focus` looks of about 1.2 s. Keep the line to the wall clear |
 
 Each `summary.json` (and the lines printed after landing) holds a `vertical` block:
 - every vertical step with the downward-ToF height before and after it, and the share of the command it reached

@@ -59,6 +59,8 @@ The canonical requirements are in [PRD.md](PRD.md). A checked software task is n
 - [x] Free height: search on height levels (170, 110 cm), height alignment on the box, vertical limits in planner and flight layer (`step_approach fly --free-height`; simulated 98.7% with flight noise, prints at 0.60-1.75 m).
 - [x] First free-height flight (November 24): `not_found`, the cup print 2.3 m away was in view and YOLO11s scored it under the threshold. Added a far model (`--far-weights models/yolo11m.pt`: 17 of 18 of those frames, was 2), a second look at sightings in few frames, and a search that looks to both sides first.
 - [x] December 3: `--free-height --far-weights models/yolo11m.pt` arrived from the November 24 start (found in the second view, 23 commands, 90 s).
+- [x] December 3: the arrival took 77 s from the climb, 41 s of it in looks. Built `--fast`: one forward step of up to 100 cm at 50 cm/s from far away, coarse aim there, looks that end after three agreeing frames (simulated 97.2% against 97.3%, estimated median 70 s against 80 s).
+- [ ] Fly `--free-height --fast --far-weights models/yolo11m.pt` from the December 3 spot and compare the `time` block of the summary.
 - [ ] Fly `--free-height --far-weights models/yolo11m.pt` with prints at about 65 and 150 cm ([STEP_APPROACH.md](research/STEP_APPROACH.md)); then decide the camera tilt and whether to scale the box-height thresholds to the SDK stream (x0.75).
 - [ ] Beyond about 2.7 m the pretrained detectors do not find the prints: fine-tune on flight frames if the demo needs that range.
 - [x] Fly with `--listen`: "cup" recognized at confidence 1.0 on the second attempt, then arrived (November 16, `approach-voice-07`).

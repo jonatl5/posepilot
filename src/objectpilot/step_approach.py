@@ -44,6 +44,13 @@ HEIGHT_MARGIN_CM = (20., 30.)   # the flight layer aborts this far below and abo
 # 43 degrees left of the start view, and a look with the print in 2 of 6 frames was dropped.
 # 40 degree steps were tried in simulation and left out: 14 of 1200 flights not found, against 5.
 FREE_SEARCH = dict(search_both_sides=True, glimpse=True)
+# --fast. The December 3 arrival took 77 s from the climb to the stand-off: 35 s in 23 commands and
+# 42 s in the looks after them, 2.6 s each while the print was small. Planner: one long step from
+# far away, and no fine centering or levelling before the range is known. Flight layer: a look ends
+# after three agreeing frames, and forward steps of 60 cm or more fly at 50 cm/s. The lateral and
+# height tolerances near the wall stay: 6 cm sideways cost 5 points of simulated success.
+FAST = dict(far_step_max_m=1.0, center_x_far=.10, level_range_tol_far=.12)
+FAST_PLAN = dict(quick_frames=3, fast_speed_cm_s=50)
 
 
 def approach_config(**fields):
@@ -139,6 +146,13 @@ class ApproachFlight(FlightSession):
         self.planner = StepPlanner(self.config)
         self.note(f"target: {label}")
 
+    def fast_line(self):
+        p, c = self.p, self.config
+        if not c.far_step_max_m:
+            return ""
+        return (f"\n  [ ] Fast approach: while the print is far, one forward step of up to {100*c.far_step_max_m:.0f} cm"
+                f" at {p.fast_speed_cm_s or p.speed_cm_s} cm/s; nothing between the aircraft and the wall")
+
     def checklist(self):
         p, c = self.p, self.config
         target = "the print you name after this confirmation" if self.choose_target else f"the {p.label} print"
@@ -153,7 +167,7 @@ aligns its height on the print and flies to it (at most {p.max_seconds/60:.0f} m
   [ ] Print center between {c.min_height_cm-10:.0f} and {c.max_height_cm-10:.0f} cm above the floor; tape-measure it for the log
   [ ] Wall flat and clear from the floor to {c.max_height_cm+20:.0f} cm around the print; 1 m clear around the path
   [ ] Ceiling and lamps above {c.max_height_cm+50:.0f} cm (the aircraft flies between {c.min_height_cm:.0f} and {c.max_height_cm:.0f} cm)
-  [ ] Battery at least {p.min_battery_takeoff}% (70% or more for a two-level search); your hand on Ctrl+C (stop and land)
+  [ ] Battery at least {p.min_battery_takeoff}% (70% or more for a two-level search); your hand on Ctrl+C (stop and land){self.fast_line()}
 The planner stops {c.stand_off_m:.2f} m from the wall; the aircraft lands after the planner reports an outcome.
 If this program freezes, the aircraft lands by itself 15 s after its last command.
 Type "fly" to take off, anything else to cancel: """
@@ -164,7 +178,7 @@ PLANNER APPROACH FLIGHT: StepPlanner flies the aircraft to {target} (at most {p.
   [ ] Aircraft on the floor 1.5-3 m from the wall, within about 45 degrees of the print's normal (any heading)
   [ ] Nothing between the aircraft and the wall; 1 m clear around the path; ceiling above {p.height_cm+60:.0f} cm
   [ ] Print center about {print_center_cm(p.height_cm, c.stand_off_m):.0f} cm above the floor (flight height {p.height_cm:.0f} cm by downward ToF)
-  [ ] Battery at least {p.min_battery_takeoff}%; your hand on Ctrl+C (stop and land)
+  [ ] Battery at least {p.min_battery_takeoff}%; your hand on Ctrl+C (stop and land){self.fast_line()}
 The planner stops {c.stand_off_m:.2f} m from the wall; the aircraft lands after the planner reports an outcome.
 If this program freezes, the aircraft lands by itself 15 s after its last command.
 Type "fly" to take off, anything else to cancel: """
@@ -217,10 +231,32 @@ def flight_summary(rows):
                    min_tof_m=min(ranges) if ranges else None,
                    final=None if final is None else dict(box=final["box"], tof_m=final["tof_m"], yaw=final["yaw"]),
                    steps=[[r["kind"], r["reason"], r["command"], r["reply"]] for r in planned],
-                   vertical=vertical_summary(rows))
+                   time=time_summary(rows), vertical=vertical_summary(rows))
     if final is not None and "truth" in final:
         summary["final"]["truth"] = final["truth"]
     return summary
+
+
+def time_summary(rows):
+    """Where the seconds between the climb and the planner's outcome went: commands, and the looks after them."""
+    out = dict(commands=0, commands_s=0., looks=0, looks_s=0., small_target_looks=0, small_target_looks_s=0.)
+    previous, started = None, False
+    for row in rows:
+        if row["event"] == "decision":
+            started = True
+        elif started and row["event"] == "command" and row["kind"] not in ("land", "stop", "speed"):
+            out["commands"] += 1
+            out["commands_s"] += row.get("seconds") or 0.
+        elif started and row["event"] == "observe" and previous is not None:
+            gap = row["t"]-previous
+            out["looks"] += 1
+            out["looks_s"] += gap
+            if row.get("detection", "full") != "full":
+                out["small_target_looks"] += 1
+                out["small_target_looks_s"] += gap
+        if row["event"] in ("command", "observe", "decision"):
+            previous = row["t"]
+    return {k: round(v, 1) if isinstance(v, float) else v for k, v in out.items()}
 
 
 def vertical_summary(rows):
@@ -267,6 +303,9 @@ def print_summary(summary, echo=print):
          f"{summary['planner_commands']} planner commands, {summary['seconds_after_takeoff']} s after takeoff")
     echo(f"commands by phase: {summary['commands_by_phase']}")
     echo(f"waits: {summary['waits']}; closest ToF {summary['min_tof_m']}; final {summary['final']}")
+    t = summary["time"]
+    echo(f"time: {t['commands']} commands {t['commands_s']} s; {t['looks']} looks {t['looks_s']} s, of them "
+         f"{t['small_target_looks']} with the target small or unseen {t['small_target_looks_s']} s")
     v = summary["vertical"]
     planned = [f"{m['command']} {m['from_cm']:.0f}->{m['to_cm']:.0f}" for m in v["moves"] if m["kind"] != "climb"]
     echo(f"height: flown {v['height_range_cm']} cm, target found at {v['found_at_height_cm']} cm, "
@@ -347,6 +386,9 @@ def main(argv=None):
         p.add_argument("--min-height-cm", type=float, default=60., help="free height: lowest planner flight height")
         p.add_argument("--max-height-cm", type=float, default=190.,
                        help="free height: highest planner flight height; keep 50 cm below the ceiling")
+        p.add_argument("--fast", action="store_true",
+                       help="one forward step of up to 100 cm at 50 cm/s while the print is far, no fine centering "
+                            "or levelling there, and looks that end after three agreeing frames")
         p.add_argument("--min-battery-takeoff", type=int, default=None,
                        help="refuse takeoff below this battery percentage (default 40, with --free-height 50)")
     sim.add_argument("--height-cm", type=float, default=154., help="test-world prints are centered at 145 cm")
@@ -399,6 +441,9 @@ def main(argv=None):
         config = replace(config, free_height=True, search_heights_cm=tuple(a.search_heights),
                          min_height_cm=a.min_height_cm, max_height_cm=a.max_height_cm, **FREE_SEARCH)
         plan = approach_plan(config, max_seconds=a.max_seconds, min_tof_m=a.minimum_m-.03)
+    if a.fast:
+        config = replace(config, **FAST)
+        plan = replace(plan, **FAST_PLAN)
     if a.min_battery_takeoff is not None:
         if not plan.min_battery+10 <= a.min_battery_takeoff <= 100:
             parser.error(f"need {plan.min_battery+10} <= min-battery-takeoff <= 100: the flight lands at {plan.min_battery}%")
@@ -430,7 +475,7 @@ def main(argv=None):
             parser.error(str(exc))
     plan = replace(plan, label=a.class_name or (next(iter(vocabulary)) if vocabulary else "cup"))
     aircraft = TelloAircraft(a.host, a.weights, plan.label, a.confidence, a.imgsz, far_weights=a.far_weights,
-                             far_imgsz=a.far_imgsz)
+                             far_imgsz=a.far_imgsz, focus=a.fast)
     if vocabulary and not set(vocabulary) <= aircraft.labels:
         aircraft.close()
         parser.error(f"vocabulary labels {sorted(set(vocabulary)-aircraft.labels)} are not detector classes")
@@ -440,6 +485,7 @@ def main(argv=None):
         recorder.write(dict(event="start", mode="fly", plan=asdict(plan), planner=asdict(config),
                             weights=Path(a.weights).name, confidence=a.confidence, imgsz=a.imgsz,
                             far_weights=Path(a.far_weights).name if a.far_weights else None, far_imgsz=a.far_imgsz,
+                            fast=a.fast,
                             target_height_cm=a.target_height_cm,
                             voice=dict(recognizer="vosk grammar", models=a.voice_models) if a.listen else None))
         ApproachFlight(aircraft, plan, recorder, config, choose_target=chooser).run(confirm=terminal_confirm)
