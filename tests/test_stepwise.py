@@ -312,3 +312,36 @@ def test_search_looks_to_both_sides_of_the_start_view_first():
     assert levels.decide(obs(box=None, height=168.)).command == "down 58"
     assert [levels.decide(obs(box=None, height=112.)).command for _ in range(11)] == ["cw 30"]*11   # on from there
     assert levels.decide(obs(box=None, height=112.)).outcome == "not_found"
+
+
+def test_far_away_one_long_step_replaces_several_short_ones():
+    def step(box, seen=1., **fields):
+        planner = StepPlanner(StepConfig(**fields))
+        return planner.decide(StepObservation(box, seen, None, conf=.8))
+
+    far = dict(far_step_max_m=1.0)
+    long = step((.5, .5, .057, .0864), **far)                # December 3, 2.55 m: 0.246/0.0864 = 2.85 m
+    assert (long.command, long.reason) == ("forward 100", "approach_far")
+    assert step((.5, .5, .09, .135), **far).command == "forward 62"          # 1.82 m: to 1.20 m, where ToF takes over
+    assert step((.5, .5, .11, .16), **far).command == "forward 40"           # 1.54 m: the usual step is longer
+    assert step((.5, .5, .057, .0864)).command == "forward 50"               # as flown
+    assert step((.5, .5, .057, .0864), seen=.67, **far).command == "forward 50"      # not in every frame
+    assert step((.5, .5, .057, .0864), label="bottle", **far).command == "forward 50"    # size_k is the cup print's
+    assert step((.02, .5, .04, .0864), center_x_far=.6, **far).command == "forward 50"   # cut by the left edge
+    learned = StepPlanner(StepConfig(**far))
+    learned.move_scales = [.8, .8, .8]                       # moves fall 20% short: still at most a 100 cm command
+    assert learned.decide(StepObservation((.5, .5, .057, .0864), 1., None, conf=.8)).command == "forward 100"
+
+
+def test_far_away_centering_and_levelling_are_coarse():
+    off_center = StepObservation((.58, .5, .057, .0864), 1., None, conf=.8)          # 4 degrees off the image center
+    assert StepPlanner().decide(off_center).reason == "face_target"
+    assert StepPlanner(StepConfig(center_x_far=.10)).decide(off_center).reason == "approach"
+    near = StepObservation((.58, .5, .2, .30), 1., .9, conf=.8)                      # with ToF range: fine centering
+    assert StepPlanner(StepConfig(center_x_far=.10)).decide(near).reason == "face_target"
+    high = StepObservation((.48, .398, .086, .13), 1., None, conf=.8, height_cm=111.)   # December 3: 13 cm high at 1.9 m
+    flown = dict(stand_off_m=.50, minimum_m=.35)
+    assert [free(**flown).decide(high).command, free(**flown).decide(high).reason] == ["down 33", "level"]   # then up 20
+    assert free(level_range_tol_far=.12, **flown).decide(high).reason == "approach"
+    way_high = StepObservation((.5, .575, .055, .079), 1., None, conf=.8, height_cm=168.)
+    assert free(level_range_tol_far=.12, **flown).decide(way_high).command == "down 60"   # far off: still levelled

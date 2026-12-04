@@ -13,6 +13,7 @@ python -m objectpilot.step_approach simulate --episodes 300 --noise configs/tt_s
 python -m objectpilot.step_approach fly --class-name cup --weights models/yolo11s.pt --height-cm 157 --out runs/approach-01
 python -m objectpilot.step_approach fly --listen --weights models/yolo11s.pt --height-cm 157 --out runs/approach-02
 python -m objectpilot.step_approach fly --free-height --class-name cup --weights models/yolo11s.pt --far-weights models/yolo11m.pt --target-height-cm 148 --out runs/free-01
+python -m objectpilot.step_approach fly --free-height --class-name handbag cup --weights models/yolo11s.pt --far-weights models/yolo11m.pt --out runs/tour-01
 python -m objectpilot.step_flight fly --out runs/step-cal-02 --weights models/yolo11s.pt
 ```
 

@@ -59,6 +59,11 @@ The canonical requirements are in [PRD.md](PRD.md). A checked software task is n
 - [x] Free height: search on height levels (170, 110 cm), height alignment on the box, vertical limits in planner and flight layer (`step_approach fly --free-height`; simulated 98.7% with flight noise, prints at 0.60-1.75 m).
 - [x] First free-height flight (November 24): `not_found`, the cup print 2.3 m away was in view and YOLO11s scored it under the threshold. Added a far model (`--far-weights models/yolo11m.pt`: 17 of 18 of those frames, was 2), a second look at sightings in few frames, and a search that looks to both sides first.
 - [x] December 3: `--free-height --far-weights models/yolo11m.pt` arrived from the November 24 start (found in the second view, 23 commands, 90 s).
+- [x] Two prints in one flight (`--class-name handbag cup`, or `--listen --targets 2`): survey from the start spot, first approach, crossing along the wall to the second print (`objectpilot.tour`; simulated 93% for both prints with flight noise).
+- [x] December 3: two-print flight with `--close-m 0.25` arrived at both prints from a start facing the wall (close-in ended at ToF 0.28 m); two starts not facing the wall went for a `handbag` box at 0.32-0.35 that was not the print ([STEP_APPROACH.md](research/STEP_APPROACH.md)).
+- [ ] Survey: count a sighting under 0.45 as weak and prefer the more confident sighting; then fly the starts not facing the wall again, and `--listen --targets 2`.
+- [x] Close-in at the first print of a two-print flight (`--close-m 0.15`): two ToF-measured steps from 0.60 m; simulated end distance 17.6 cm on average, SD 3.0 cm, never under 9 cm; 2 of 900 flights stopped by the flight layer.
+- [ ] Fly the close-in at `--close-m 0.15`; measure how far the propeller guards reach ahead of the lens and bench the forward ToF from 0.10 to 0.25 m.
 - [ ] Fly `--free-height --far-weights models/yolo11m.pt` with prints at about 65 and 150 cm ([STEP_APPROACH.md](research/STEP_APPROACH.md)); then decide the camera tilt and whether to scale the box-height thresholds to the SDK stream (x0.75).
 - [ ] Beyond about 2.7 m the pretrained detectors do not find the prints: fine-tune on flight frames if the demo needs that range.
 - [x] Fly with `--listen`: "cup" recognized at confidence 1.0 on the second attempt, then arrived (November 16, `approach-voice-07`).

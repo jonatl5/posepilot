@@ -151,6 +151,12 @@ class StepConfig:
     level_tol_m: float = .05        # height tolerance at the stand-off ...
     level_range_tol: float = .06    # ... or this share of the range when farther away
     max_vertical_m: float = .60     # longer height changes are split and re-checked
+    # Faster approach (research/STEP_APPROACH.md, December 3). 0 keeps the flown behaviour.
+    far_step_max_m: float = 0.      # longest forward command while the range comes from the box height
+    far_step_stop_m: float = 1.20   # the long step aims at this range, where the forward ToF takes over
+    far_step_labels: tuple = ("cup",)   # only targets whose size_k is measured: a smaller one reads farther than it is
+    center_x_far: float = 0.        # yaw-centering tolerance before a step without ToF range
+    level_range_tol_far: float = 0.  # height tolerance as a share of the range before the final phase
 
 
 @dataclass
@@ -314,18 +320,23 @@ class StepPlanner:
             error = max(error, .20) if cut_top else min(error, -.20)
         return error, rng
 
-    def _level_tol(self, rng, holding=False):
+    def _level_tol(self, rng, holding=False, far=False):
         c = self.c
-        return (max(c.level_tol_m, c.level_range_tol*rng)*(c.hold_slack if holding else 1.)
+        share = c.level_range_tol_far if far and c.level_range_tol_far else c.level_range_tol
+        return (max(c.level_tol_m, share*rng)*(c.hold_slack if holding else 1.)
                 * (c.budget_widen if self.level_steps >= c.fine_budget else 1.))
 
-    def _level(self, obs, box, holding=False):
-        """One vertical move toward the arrival height, or None when level (or no height, or too close)."""
+    def _level(self, obs, box, holding=False, far=False):
+        """One vertical move toward the arrival height, or None when level (or no height, or too close).
+
+        far: before the final phase the height only has to keep the print well inside the frame;
+        the final phase levels again with the ToF range.
+        """
         c = self.c
         if obs.height_cm is None or (obs.tof is not None and obs.tof < c.minimum_m+.10):
             return None
         error, rng = self._height_error_m(obs, box)
-        if abs(error) <= self._level_tol(rng, holding):
+        if abs(error) <= self._level_tol(rng, holding, far):
             return None
         if self.reached_final and abs(error) < .20:
             self.level_steps += 1
@@ -521,9 +532,12 @@ class StepPlanner:
         if vertical:
             return vertical
         ex = box[0]-.5
-        if abs(ex) > c.center_x:
+        # Without ToF range and with a small box the next move is a blind forward step: a few
+        # degrees off its line cost centimetres sideways, which the lateral phase removes.
+        blind = obs.tof is None and box[3] < c.sweep_box_h
+        if abs(ex) > (c.center_x_far if blind and c.center_x_far else c.center_x):
             return self._yaw_to_ex(ex, "face_target")
-        level = self._level(obs, box) if c.free_height else None
+        level = self._level(obs, box, far=True) if c.free_height else None
         if level:
             return level
         self.target_heading = self.heading+math.degrees(math.atan(2*ex*self.tan_half))
@@ -545,6 +559,15 @@ class StepPlanner:
             self.blind_steps += 1
             return self._forward(obs, .20, "approach")
         step = .50 if box[3] < .15 else .40 if box[3] < .22 else .25
+        whole = min(box[0]-box[2]/2, box[1]-box[3]/2) > .02 and max(box[0]+box[2]/2, box[1]+box[3]/2) < .98
+        if c.far_step_max_m and c.label in c.far_step_labels and obs.seen >= .99 and whole:
+            # Far away the box height gives the range (size_k / height). One step to where the
+            # forward ToF takes over, instead of several of 50 cm with a look after each. With the
+            # range 25% short of the estimate and the step 15% long, a 1 m command still ends
+            # 0.5 m from the wall. A cut box reads small, so it never takes the long step.
+            far = min(c.far_step_max_m*self._move_scale(), c.size_k/box[3]-c.far_step_stop_m)
+            if far > step:
+                return self._forward(obs, far, "approach_far")
         return self._forward(obs, step, "approach")
 
     def _start_sweep(self, obs, box):
