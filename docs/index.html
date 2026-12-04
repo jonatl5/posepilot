@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#f9f9f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="./site.css?v=2026-11-13">
+<link rel="stylesheet" href="./site.css?v=2026-12-04">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -34,9 +34,6 @@
     <p class="eyebrow">Capstone · RoboMaster TT · updated November 13, 2026</p>
     <h1>Name an object. <span class="soft">The drone finds its picture and stops in front of it.</span></h1>
     <p class="lede">objectPilot flies a RoboMaster TT to a printed picture on a wall and stops square in front of it, 0.50 m away. The laptop runs YOLO11s on the drone's video, reads the forward ToF sensor, and after every hover chooses <em>one</em> SDK move.</p>
-    <ul class="chips" aria-label="Components">
-      <li>RoboMaster TT</li><li>YOLO11s at 960 px</li><li>Forward ToF, 1.2 m</li><li>Stop-and-go SDK steps</li><li>Wall-normal sweep</li>
-    </ul>
     <div class="actions">
       <a class="btn primary" href="#status">Where we are ↓</a>
       <a class="btn" href="https://github.com/jonatl5/posepilot/blob/main/research/STEP_APPROACH.md">Flight procedure ↗</a>
@@ -118,8 +115,11 @@
     <li><div class="step">3 · Act</div><p>One SDK step: move 20–100 cm forward, back, left, right, up or down, or turn 1–90°.</p></li>
     <li><div class="step">4 · Settle</div><p>Wait for the reply, pause 0.5 s, and look again. About 3 s per step.</p></li>
   </ol>
-  <p class="loop-foot">The planner is <code>objectpilot.stepwise</code>; <code>objectpilot.step_approach</code> runs it on the aircraft or in the test world with the same code.</p>
 
+  <details class="more">
+  <summary><span>The six planner phases and safety checks<small>sweep chart, command checks</small></span></summary>
+  <div class="more-body">
+  <p class="loop-foot">The planner is <code>objectpilot.stepwise</code>; <code>objectpilot.step_approach</code> runs it on the aircraft or in the test world with the same code.</p>
   <ol class="phases">
     <li><div><b>Search</b><span>Turn 30° at a time. A weak detection is turned to the image center and must reach 0.45 confidence.</span></div></li>
     <li><div><b>Face</b><span>Yaw the box to the center, then step forward 50, 40, 25 or 20 cm by box size until ToF reads 1.1 m or less.</span></div></li>
@@ -190,6 +190,8 @@
       <p><b>Operator.</b> Types <code>fly</code> after a checklist; Ctrl+C stops and lands. If the laptop dies, the TT lands by itself 15 s after its last command.</p>
     </div>
   </div>
+  </div>
+  </details>
 </section>
 
 <section class="wrap section" id="results">
@@ -201,9 +203,11 @@
     </div>
   </div>
 
-  <h3>Step calibration flight: assumed vs measured</h3>
+  <details class="more">
+  <summary><span>Calibration flight: assumed vs measured<small>8 measurements</small></span></summary>
+  <div class="more-body">
   <p class="intro" style="margin-bottom:14px">One supervised flight sent 72 single steps in opposite pairs and logged the box, ToF and yaw before and after each. Its numbers now drive the test world.</p>
-  <div class="table-scroll" style="margin-bottom:36px">
+  <div class="table-scroll">
     <table>
       <thead><tr><th>Quantity</th><th>Assumed before</th><th>Measured in flight</th></tr></thead>
       <tbody>
@@ -218,10 +222,13 @@
       </tbody>
     </table>
   </div>
-
-  <h3>Planner approach flights</h3>
+  </div>
+  </details>
+  <details class="more">
+  <summary><span>All four approach flights<small>2 arrived</small></span></summary>
+  <div class="more-body">
   <p class="intro" style="margin-bottom:14px">The first planner version: 0.65 m stand-off, 40° search turns, YOLO at 640 px.</p>
-  <div class="table-scroll" style="margin-bottom:36px">
+  <div class="table-scroll">
     <table>
       <thead><tr><th>Start</th><th>Result</th><th>What happened</th></tr></thead>
       <tbody>
@@ -232,7 +239,11 @@
       </tbody>
     </table>
   </div>
-
+  </div>
+  </details>
+  <details class="more">
+  <summary><span>Why the search missed a cup it could see<small>photo and diagnosis</small></span></summary>
+  <div class="more-body">
   <div class="miss">
     <figure class="figure" style="padding:14px">
       <div class="photo">
@@ -256,6 +267,8 @@
       <p class="intro" style="font-size:16px"><b>Fix:</b> 30° turns, so the cup is always within 15° of some view's center; YOLO at the stream's 960 px width; and any box above 0.25 becomes a candidate that is turned to the center and must reach 0.45.</p>
     </div>
   </div>
+  </div>
+  </details>
 </section>
 
 <section class="wrap section" id="simulation">
@@ -266,6 +279,9 @@
       <p class="intro">The test world had been too clean to show the problem. With the flight's measured step errors added, it reproduced the dithering, and we could fix it before flying again.</p>
     </div>
   </div>
+  <details class="more">
+  <summary><span>The three causes and what changed<small>planner changes</small></span></summary>
+  <div class="more-body">
   <div class="grid-2">
     <div>
       <div class="cause"><h3>A re-check inside the noise</h3><p>At 0.65 m a ±10° ToF re-check changes the reading by about 1 cm, the same as the scatter between hovers. It turned the drone 8° off square, so every strafe also changed the wall distance.</p></div>
@@ -283,7 +299,9 @@
       </ul>
     </div>
   </div>
-  <figure class="figure" style="margin-top:16px">
+  </div>
+  </details>
+  <figure class="figure" style="margin-top:32px">
     <h3>Old vs changed planner, same 300 simulated starts</h3>
     <p class="sub">Full flight loop with the measured step errors: 1.5–3.2 m from the print, up to 50° off its normal, 40% starting turned away.</p>
     <ul class="legend"><li><span class="key-bar s2"></span>Before (as flown November 13)</li><li><span class="key-bar s1"></span>After (changed planner)</li></ul>
@@ -348,6 +366,9 @@
       <p class="intro">Dates in 2026. Course deadlines are fixed; flight work is planned week by week. <a href="./weekly.html">Weekly updates, weeks 1–12 ↗</a></p>
     </div>
   </div>
+  <details class="more timeline-earlier">
+  <summary><span>Earlier milestones<small>Oct 29 to Nov 13</small></span></summary>
+  <div class="more-body">
   <ol class="timeline">
     <li><span class="date">Oct 29</span><span class="node"></span><div><h3>Rapid prototypes</h3><p>Dry-run vision-to-command pipeline, PID and PPO in a simulator, ESP32 range firmware prepared.</p></div></li>
     <li><span class="date">Oct 31</span><span class="node"></span><div><h3>Simulator controllers tuned</h3><p>PID tuned and three PPO seeds compared on 100 simulated validation scenarios.</p></div></li>
@@ -355,6 +376,10 @@
     <li><span class="date">Nov 8</span><span class="node"></span><div><h3>New direction: stop-and-go steps</h3><p>Discrete SDK moves and a ToF wall-normal sweep replace streaming control. In the test world, squaring up arrives 95% of the time vs 15% for yaw-only.</p></div></li>
     <li><span class="date">Nov 13</span><span class="node"></span><div><h3>Calibration flight</h3><p>72 of 72 step commands; measured move, turn and ToF behavior on the real aircraft.</p></div></li>
     <li><span class="date">Nov 13</span><span class="node"></span><div><h3>First planner approaches, then fixes</h3><p>2 of 4 approaches arrived. Over-correction and the missed search fixed; 96.3% in simulation with flight noise.</p></div></li>
+  </ol>
+  </div>
+  </details>
+  <ol class="timeline">
     <li class="next"><span class="date">Next</span><span class="node"></span><div><h3>Fly the changed planner</h3><p>Straight in, 30° to the side, then a search with distractors. Screen the bottle print and a replacement third print.</p></div></li>
     <li class="planned"><span class="date">Then</span><span class="node"></span><div><h3>Say the word</h3><p>Pick the target by voice on the laptop microphone, from a fixed word list.</p></div></li>
     <li class="planned"><span class="date">Dec 3</span><span class="node"></span><div><h3>Feature freeze</h3><p>Pick the most reliable configuration and keep its logs and settings.</p></div></li>

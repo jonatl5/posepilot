@@ -236,3 +236,19 @@ td .muted, .muted { color: var(--muted); }
 .footer { border-top: 1px solid var(--ring); margin-top: 88px; padding: 28px 0 44px; font-size: 14px; color: var(--muted); }
 .footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .links a { transition: none; } }
+
+/* Folded detail: each section shows its headline and one visual; the rest opens on demand */
+details.more { border-top: 1px solid var(--ring); }
+details.more:not(:has(+ details.more)) { border-bottom: 1px solid var(--ring); margin-bottom: 8px; }
+details.more > summary { list-style: none; cursor: pointer; padding: 18px 2px; display: flex; justify-content: space-between; align-items: center; gap: 16px; font-weight: 600; font-size: 17px; color: var(--ink); }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::after { content: "+"; flex: none; font-size: 24px; font-weight: 400; line-height: 1; color: var(--muted); }
+details.more[open] > summary::after { content: "\2013"; }
+details.more > summary:hover::after { color: var(--ink); }
+details.more > summary small { color: var(--muted); font-weight: 400; font-size: 14px; margin-left: 10px; }
+details.more > .more-body { padding: 6px 0 36px; }
+.timeline-earlier { margin-bottom: 28px; }
+.timeline-earlier > .more-body { padding-top: 20px; }
+.section { padding-top: 112px; }
+.section-head { margin-bottom: 40px; }
+@media (max-width: 620px) { details.more > summary small { display: block; margin: 2px 0 0; } }
