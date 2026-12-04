@@ -172,3 +172,45 @@ def test_cli_refuses_unsafe_or_unattended_use(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         main(["fly", "--out", str(tmp_path/"c")])
     assert not (tmp_path/"c").exists()
+
+
+def test_far_model_looks_while_the_target_is_small_and_the_first_model_always_looks():
+    import types
+
+    import numpy as np
+
+    from objectpilot.step_flight import TelloAircraft
+    from objectpilot.vision import Detection
+
+    class FakeDetector:
+        def __init__(self, height):
+            self.label, self.height, self.calls = "cup", height, 0
+
+        def detect(self, frame, timestamp, frame_id):
+            self.calls += 1
+            return [Detection(.5, .5, .1, self.height, .8, timestamp, frame_id, self.label)] if self.height else []
+
+    class FakeVideo:
+        error, n = None, 0
+
+        def latest(self):
+            self.n += 1
+            return types.SimpleNamespace(frame_id=self.n, image=np.zeros((720, 960, 3), np.uint8), captured_at=0.)
+
+    def no_reply(command, timeout):
+        raise TimeoutError
+
+    aircraft = TelloAircraft.__new__(TelloAircraft)             # no weights, no sockets
+    aircraft.detector, aircraft.far = FakeDetector(0.), FakeDetector(.10)
+    aircraft.tile_below_h, aircraft.wide, aircraft.last_frame_id = .2, True, None
+    aircraft.video, aircraft.link = FakeVideo(), types.SimpleNamespace(request=no_reply)
+    aircraft.listener = types.SimpleNamespace(latest={})
+    small = aircraft.observe(2)
+    assert small["detection"] == "full+far" and (aircraft.far.calls, aircraft.detector.calls) == (2, 2)
+    assert [f[0][4] for f in small["frames"]] == [.10, .10] and aircraft.wide          # small box: stay wide
+    aircraft.far.height = aircraft.detector.height = .30
+    assert aircraft.observe(2)["detection"] == "full+far" and not aircraft.wide         # large box: first model only
+    assert aircraft.observe(2)["detection"] == "full" and (aircraft.far.calls, aircraft.detector.calls) == (4, 6)
+    aircraft.detector.model = aircraft.far.model = types.SimpleNamespace(names={0: "cup", 1: "bottle"})
+    aircraft.set_label("bottle")
+    assert (aircraft.detector.label, aircraft.far.label) == ("bottle", "bottle")

@@ -1,5 +1,9 @@
 # Planner approach flight
 
+Status, December 3, 2026: the free-height flight with the far model arrived on its first complete attempt (`runs/free-2026-11-24/03-93cm-2.3m-part2`); see [the December 3 flight](#december-3-the-changed-flight-arrived).
+
+Status, November 24, 2026: `--free-height` (search on height levels, then height alignment on the box) flew once and found nothing: the cup print, 2.3 m away, was in view on both levels and YOLO11s scored it under the threshold in all but 2 frames. The detection far from the print, the search order and the handling of a print seen in few frames were changed the same day and have not flown; see [Free height](#free-height-november-24-2026). The SDK stream turned out to have a 41.8 degree vertical field of view, not the 32 degrees of the app recordings.
+
 Status, November 16, 2026: the first planner flew on November 13; it reached the print but over-corrected and missed a print during one search. The changed planner flew on November 15 and 16 and arrived four times from starts facing away: it no longer over-corrects, searches in 30° steps with lower-confidence candidates, and stops 0.50 m from the wall. Two 2.5 m searches found no cup; detection now also searches image crops (see November 15, evening). Spoken target selection (`--listen`) first worked in flight on November 16 (`approach-voice-07`, second attempt), after three kinds of failure: a gated microphone, a keyboard click ending the recording, and a raw capture that dropped a third of its samples. The recorder now reads through a callback and recognizes the whole recording.
 
 `objectpilot.step_approach` connects `StepPlanner` ([STEPWISE.md](STEPWISE.md)) to the aircraft. It reuses the guarded `FlightSession` of the step calibration flight ([STEP_FLIGHT.md](STEP_FLIGHT.md)): the same allowlist, pre-flight checks, typed `fly` confirmation, takeoff, climb and abort-and-land. After the climb the planner takes over. Each hover gives one observation: 6 frames through YOLO, 6 `EXT tof?` replies and the state-stream yaw. The planner chooses one SDK step command, the aircraft executes it and stops, and the loop repeats until the planner reports `arrived`, `not_found`, `range_unavailable` or `timeout`. Then the aircraft lands.
@@ -30,13 +34,139 @@ python -m objectpilot.step_approach summary runs/approach-01/flight.jsonl
 
 Options:
 - both modes: `--stand-off-m` (0.50) and `--minimum-m` (0.35); the flight aborts 3 cm inside the minimum, and the stand-off must be at least 12 cm beyond the minimum. Also `--max-seconds` (240).
-- `fly`: `--confidence` (0.25: the detector threshold for search candidates; the planner still confirms at 0.45), `--imgsz` (960, the TT stream width) and `--no-frames`.
+- both modes: `--min-battery-takeoff` (40, with `--free-height` 50; at least 35).
+- `fly`: `--confidence` (0.25: the detector threshold for search candidates; the planner still confirms at 0.45), `--imgsz` (640), `--far-weights` and `--far-imgsz` (a second model for the unseen or small target, see the November 24 flight) and `--no-frames`.
 - `simulate`: `--episodes`, `--seed` (60000 or higher), `--noise`, `--height-cm` (154 for the test world's 145 cm prints) and `--keep-logs`.
 
 `fly` writes:
 - `flight.jsonl`: every command with the planner's phase and reason, every planner decision, observation and state packet
 - the observed frames
 - `summary.json`: outcome, commands by phase and reason, waits, the closest ToF reading, and the final box, range and yaw
+
+## Free height (November 24, 2026)
+
+Until now the flight height was fixed by hand from the print's taped height (`--height-cm`). With `--free-height` the print may hang anywhere from 50 to 180 cm above the floor:
+
+1. **Fixed search pattern.** Twelve views 30 degrees apart on each height level: 170 cm, then 110 cm (`--search-heights`). On the first level the aircraft looks 30 degrees to the left of the start view, then 30 degrees to the right, then turns on clockwise: the operator sets it down roughly facing the wall. A label seen in fewer than half of a view's frames is not dropped: the aircraft centers on it and looks again, and a second sighting makes it a weak candidate (two 40 cm steps toward it, then confirmed or rejected). The stream looks from 9 degrees above to 32 degrees below the horizon. From 170 cm at 1.5 m it holds print centers from about 85 to 185 cm; from 110 cm, about 25 to 125 cm. Farther back the first level reaches lower (by geometry to about 20 cm at 2.5 m; detection that low in the frame is untested). Nothing on the last level: `not_found`.
+2. **Height alignment on the box** (`level`). Once the print is yaw-centered, the planner works out how far the print is below the lens: `range x tan(11.5 degrees + angle of the box below the image center)`. The range is the forward ToF when it is valid, otherwise `0.246 / box height`. It then climbs or descends until that equals `stand-off x tan 11.5 degrees` (10 cm at 0.50 m), which puts the print on the image center at arrival. Tolerance: 6% of the range, at least 5 cm. Moves longer than 60 cm are split; corrections under the SDK's 20 cm minimum overshoot by 20 cm and return. A box cut at the top or bottom edge moves at least 20 cm that way.
+3. **The approach as before**: forward steps, ToF sweep, strafe, stand-off. The height is checked again in the final phase with the ToF range, and arrival is held only when the print is level.
+
+Height limits: the planner never commands a vertical step ending outside 60-190 cm (`--min-height-cm`, `--max-height-cm`). The flight layer refuses a vertical step that would end outside 50-210 cm (`vertical_blocked`, lands) and aborts outside 40-220 cm. No vertical move is made closer than 0.45 m to the wall. Pre-flight requires 50% battery (`--min-battery-takeoff`); a two-level search plus the approach can take 3-4 minutes, so start those at 70% or more. The time limit is 300 s.
+
+```bash
+python -m objectpilot.step_approach simulate --free-height --episodes 300 --noise configs/tt_step_noise_measured.json --out runs/free-sim
+python -m objectpilot.step_approach fly --free-height --class-name cup --weights models/yolo11s.pt --far-weights models/yolo11m.pt --target-height-cm 93 --out runs/free-2026-11-24/03-93cm-2.3m
+```
+
+`--target-height-cm` is the tape-measured print-center height. It is written to the log for the summary and never used for control.
+
+### First flight, November 24: the cup print was in view and not detected
+
+`runs/free-2026-11-24/01-100cm-straight-1.8m`: YOLO11s, frame + four crops at 640, threshold 0.25. The flight turned once at 166-170 cm and once at 112-117 cm (12 turns each, `down 56` between them) and ended `not_found` 108 s after takeoff. The battery went from 77% to 50% (13.5% per minute), and the next start was refused at 49%.
+
+- **Where the print was.** The whiteboard held five prints. The cup's center was about 94 cm above the floor (taped: about 90-100 cm) and 2.35 m from the aircraft, 43 degrees left of the start view. Both numbers come from the frames: the descent of 56 cm moved the cup by 225 px, and both levels give the same height (93 and 95 cm) with the 11.5 degree tilt. The cup's box was 0.061 x 0.105 of the frame (58 x 76 px): 0.105 x 2.35 m = 0.247, the planner's 0.246.
+- **It was in view four times**: twice from 170 cm (0.63-0.65 down the frame, as planned), once centered from 112 cm, once cut by the left edge. The flight detector found it in 0, 0, 2 and 0 of 6 frames. The 2 frames (0.28 and 0.54) were under the planner's half-of-the-frames rule, so the search turned on.
+- **The vertical steps worked**: `up 96` 74 to 168 cm (98%), `down 56` 166 to 112 cm (96%).
+
+The same 168 frames offline, threshold 0.25, counting the 18 frames of the three views with the whole cup:
+
+| Detector | Frames with the cup (of 18) | Time per frame |
+|---|---|---|
+| YOLO11s, 640, frame | 0 | 0.06 s |
+| YOLO11s, 640, four crops (with the frame: as flown) | 2 | 0.28 s |
+| YOLO11s, 960, frame | 0 | 0.12 s |
+| YOLO11s, 1280, frame | 3 | |
+| YOLO11s, 640, nine half-frame crops | 9 | 0.50 s |
+| YOLO11s, 960, four crops | 10 | 0.47 s |
+| **YOLO11m, 960, frame** | **17** (median 0.46) | 0.31 s |
+| YOLO11m, 640, four crops | 18 (median 0.67) | 0.57 s |
+| YOLO11n, 640, nine half-frame crops | 0 | |
+
+No YOLO11s or YOLO11m setting put a cup box of 0.25 or more anywhere else in the 168 frames. The detector was too small for a 58 x 76 px print; the same threshold works with YOLO11m.
+
+YOLO11m at 960 on the frames of earlier flights, against what each flight logged:
+
+| Flight | Frames with the cup: flight, YOLO11m | |
+|---|---|---|
+| November 13, 30 degree start | 168, 168 | no view lost |
+| November 13, search | 120, 120 | no view lost |
+| November 15, arrivals 03 and 04 | 86, 84 and 84, 85 | no view lost |
+| November 15, 2.5 m search 07 (`not_found`) | 0, 12 | two views with 6 of 6 frames (0.54-0.58), about 2.7 m |
+| November 15, search 06 (interrupted) | 0, 0 | about 3.3 m: best score 0.11 |
+| November 16, arrival `approach-voice-06` | 138, 138 | no view lost |
+| November 16, arrival `approach-voice-07` | 146, 141 | at about 3 m neither is reliable; **at arrival, with the box cut by the top edge, 6 of 6 became 0 of 6 in one view** |
+
+Changes made after this flight (simulated and checked on these frames; flown on December 3, see below):
+
+- **`--far-weights models/yolo11m.pt`.** While the target is unseen or small (box under 0.2 of the frame height), every frame goes through YOLO11m at 960 and through the first model at 640, in place of frame + four crops: 0.37 s per frame, was 0.28 s. Once the box is larger, only the first model runs, as in every arrival so far. YOLO11m alone is not used because of the November 16 view above. Without the option the detection is unchanged.
+- **A sighting in fewer than half the frames is looked at again** (`glimpse`, reason `search_glimpse`), as in step 1 above.
+- **The search looks to both sides first** (`search_both_sides`) and no longer ends on a second look at the start view: 12 views per level, was 13. The cup of this flight is in the second view.
+- Both are on with `--free-height` only; the fixed-height flight searches as flown. 40 degree steps were simulated and left out: 14 of 1200 flights `not_found`, against 5 with 30 degrees.
+- `--min-battery-takeoff`.
+
+One search view takes about 3.7 s (turn 1.1 s, settle 0.5 s, six frames 1.7 s, ToF 0.4 s), about 4.2 s with the far model: 50 s for a level with nothing on it. The reliable range of YOLO11m on these prints is about 2.7 m; from farther away, start closer or fine-tune a detector on flight frames. YOLO11m on four crops at 640 reaches a little farther (at about 3 m on November 16: 77 of 96 frames, against 54 for the frame at 960 and 50 as flown) but takes 0.57 s per frame; it is not built in.
+
+Replayed through the detectors and the planner (`runs/free-height/replay_views.py`, local), the two views from 170 cm now give a box in 6 of 6 frames (0.47 and 0.49) and the decision `face`; as flown they gave nothing.
+
+### December 3: the changed flight arrived
+
+`fly --free-height --far-weights models/yolo11m.pt --target-height-cm 93`, the cup print as on November 24, two starts:
+
+| Flight | Outcome | Search | Height | Commands, time, battery |
+|---|---|---|---|---|
+| `03-93cm-2.3m` | stopped by the operator after 39 s | found in the second view (the look to the left) | `down 60` 168 to 110 cm | 6, 82% to 66% |
+| `03-93cm-2.3m-part2` | **arrived**: ToF 0.51 m, box 0.009 from the image center vertically | found in the second view, 6 of 6 frames, 0.72 | `down 38`, `down 31` before the approach, `down 26` + `up 20` at 0.75 m | 23, 90 s after takeoff, 58% to 46% |
+
+- The far model saw the cup (box height 0.085, about 2.9 m by the 0.246 rule) in every frame of the view that found it.
+- Vertical steps reached 89-97% of the command; the 20 cm return step reached 15 cm.
+- The hovers imply a print center of 87.6 cm (13 hovers, 86.7-88.9) against the taped 93 cm. On November 13-16 the implied height was 3-6 cm above the tape, so this is not one fixed offset; the tilt and the tape reading are still not separated.
+- Box height x ToF at arrival: 0.444 x 0.512 = 0.227, against 0.246 at 0.8-1.2 m.
+
+### What the November 13-16 logs say about the camera and the height
+
+89 hovers with a complete box, forward ToF and downward ToF (analysis scripts: local, under the ignored `runs/free-height/`):
+
+- **The SDK stream is not the app recording.** The stand clips of November 5-7 were Tello-app recordings, 1280x720: a 16:9 crop with a 32 degree vertical field of view. The flights use the SDK stream, 960x720 (4:3). In the stream, box height x ToF range is **0.246** for the cup print, against 0.328 on the stand: exactly 0.75. The stream's vertical field of view is therefore about **41.8 degrees** at the 54 degrees horizontal measured from the November 13 turns. The test world's camera and the planner's `vfov_deg` now use that; `stepsim.app_camera()` keeps the stand model for `stand_check()`.
+- **k = 0.343 does not apply to the stream; the stream value is 0.246.** `StepPlanner` never used k for ranging. It is used now only in step 2 above, beyond ToF range.
+- **The box-height thresholds were chosen at the app scale.** `forward` 50/40/25 cm below box heights 0.15/0.22, `sweep_box_h` 0.26 and `near_box_h` 0.33 correspond in the stream to ranges 25% shorter than intended (1.64/1.12 m, 0.95 m, 0.75 m). The flown values are unchanged. In simulation, scaling them by 0.75 raises fixed-height success with flight noise from 97.0% to 99.3% (direct planner, stand-off 0.50 m); decide after the free-height flights.
+- **Height from the image is consistent.** Lens height, forward ToF and box position give the print-center height with a scatter of 1.4 cm over all 89 hovers (151-154 cm per flight for a print taped at about 148 cm). The camera tilt in hover fits 11.5 degrees with the 41.8 degree field of view; tilt and print height cannot be separated well from one print height, which is what the free-height flights will measure.
+- **Vertical steps are accurate.** `up` 69-90 cm reached 96-99% of the command (12 climbs), `up`/`down 20` reached 16-18 cm (4 steps), and the hover height varied by 0.8-2.1 cm (SD) within a flight.
+- **At the fixed height the print arrived high in the frame.** The final box center was 0.12-0.29 above the image center in all six arrivals, and the box top was within 2% of the top edge in three.
+
+### Simulation
+
+Full flight loop, seeds 60000-60299, stand-off 0.50 m, SDK-stream camera. Free height: every print hangs at its own height between 0.60 and 1.75 m, and success also requires the lens within 8 cm of the height that centers the print. The free-height rows use the search as changed after the first flight.
+
+| Mode, noise | Success | 0-15 / 15-30 / 30-50 degrees | Height error (median, largest) | Commands | Time (median, longest) |
+|---|---|---|---|---|---|
+| Fixed 154 cm, default | 94.3% | 100 / 97.1 / 86.5% | 3.9 cm (not scored) | 18 | 62 s |
+| Fixed 154 cm, flight-measured | 96.3% | 96.7 / 99.0 / 93.3% | 5.6 cm, 14.4 cm (not scored) | 23 | 76 s, 157 s |
+| **Free height, default** | 94.7% | 98.9 / 97.1 / 88.5% | 2.1 cm, 5.3 cm | 20 | 72 s, 118 s |
+| **Free height, flight-measured** | **97.7%** | 100 / 97.1 / 97.1% | 2.1 cm, 5.0 cm | 25 | 86 s, 204 s |
+
+- The search changes do not move the simulated result: over seeds 60000-60899 with flight-measured noise, 97.6% with the plain turn and 97.6% with both sides and glimpses (3 and 2 `not_found`; target found after 7.2 s and 6.6 s on average). With the plain turn the two free-height rows were 95.3% and 98.7%. The test world's detector is more reliable than YOLO11s was on November 24, so it cannot show what the far model changes.
+- With the app-scale camera the fixed-height numbers were 98.0% and 96.3%. The default-noise drop is in the 30-50 degree starts (see the thresholds above).
+- Flight-measured noise, 192 more flights with the cup print at 0.55-1.78 m, starts at 1.5 and 2.5 m, facing the wall or turned away: all 192 arrived within 5 cm of level, 191 inside every tolerance (one was off to the side). Prints at 0.65 m and lower were found on the second level when the start was 1.5 m from the wall.
+- The planner's tilt set 3 degrees wrong, or its 0.246 set 25% wrong: 96.0% each (direct planner, stand-off 0.65 m; 97.3% with both right). The box closes the loop near the wall, where neither matters.
+- Not modeled: detection near the top and bottom image edges and at steep vertical viewing angles, drift during vertical moves, and anything under the aircraft that changes the downward ToF reading.
+
+### Flights to make next
+
+Every flight with `--far-weights models/yolo11m.pt`. Tape-measure the print center each time and pass it as `--target-height-cm`. Keep the floor under the path clear: a chair or table changes the downward ToF height.
+
+| Flight | Print center | Start | What it shows |
+|---|---|---|---|
+| 1 | the cup as it hangs (about 93 cm) | the November 24 spot: about 2 m from the wall, the cup 40 degrees to the left | The same flight again: found in the second view from 170 cm, a descent of about 60 cm, then the approach |
+| 2 | the same | 1.8 m in front, facing the print | Alignment alone, without a search |
+| 3 | the same | 1.8 m, turned away | The long way round: 6 or 7 views |
+| 4 | about 65 cm | 1.5 m in front, facing the wall | Out of view from 170 cm: twelve views, descent to 110 cm, second level (battery 70% or more) |
+| 5 | about 150-170 cm (170 only under a ceiling above 240 cm) | 2 m in front | Climb after the search |
+
+Each `summary.json` (and the lines printed after landing) holds a `vertical` block:
+- every vertical step with the downward-ToF height before and after it, and the share of the command it reached
+- the height the target was found at, and the height range flown
+- the print-center height the hovers imply, and its difference from the taped height. The same difference at every print height means a height or tape offset; a difference that grows as the print gets lower means the 11.5 degree tilt is off
+- `final_ey`: the box center against the image center at the last look (0.1 is about 4 cm at 0.50 m)
 
 ## Spoken target
 
@@ -199,3 +329,4 @@ With the flight-measured noise, the planner as flown on November 13 reaches 71.0
 - Detection confidence is not modeled in the test world (every simulated detection scores 0.9), so the candidate search is covered by unit tests and the flight frames only.
 - Detection against viewing angle is assumed (falling from 35° to 65°). Measure it on the stand before trusting oblique starts.
 - Only the cup print is measured. The bottle and third prints, and their sizes, are unscreened.
+- Free height has arrived once (December 3, one print height, one start). Its range estimate beyond ToF range (0.246 / box height) is the cup print's; another print or a real object needs its own value.
