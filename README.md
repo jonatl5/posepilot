@@ -2,7 +2,7 @@
 
 Fly a RoboMaster TT to a printed picture on a wall and stop square in front of it. A laptop runs YOLO11s on the drone's video, reads the forward ToF sensor and, after every hover, sends one discrete SDK step chosen by the stop-and-go planner. The October streaming route (PID or PPO on a 64-value observation) remains in the repository as the baseline it replaced. The working product name is objectPilot; the repository and Pages URL remain posepilot.
 
-[Website](https://jonatl5.github.io/posepilot/) · [PRD](PRD.md) · [TT control audit](research/TT_CONTROL_AUDIT.md) · [Route comparison](research/ALIGNMENT.md) · [Control mapping](research/ARCHITECTURE.md) · [Data plan](research/DATA_COLLECTION.md) · [TT recording plan](research/RECORDING_PLAN.md) · [TT platform](research/TT_PLATFORM.md) · [Hardware gates](research/HARDWARE_GATES.md)
+[Website](https://jonatl5.github.io/posepilot/) · [Weekly updates](WEEKLY_UPDATES.md) · [PRD](PRD.md) · [TT control audit](research/TT_CONTROL_AUDIT.md) · [Route comparison](research/ALIGNMENT.md) · [Control mapping](research/ARCHITECTURE.md) · [Data plan](research/DATA_COLLECTION.md) · [TT recording plan](research/RECORDING_PLAN.md) · [TT platform](research/TT_PLATFORM.md) · [Hardware gates](research/HARDWARE_GATES.md)
 
 ## Current route: stop-and-go step planner
 
