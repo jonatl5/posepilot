@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>objectPilot — a RoboMaster TT that flies to the picture you name</title>
-<meta name="description" content="objectPilot flies a RoboMaster TT to a printed picture on a wall and stops square in front of it: YOLO11s, forward ToF and a stop-and-go SDK step planner. Status, flights and results as of November 13, 2026.">
+<meta name="description" content="objectPilot: say a word, and a RoboMaster TT finds that picture at any height, flies up to it and follows it as it moves. Final demo December 10, 2026: dynamic tracking, free target height and voice input.">
 <meta name="theme-color" content="#f9f9f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
@@ -16,6 +16,7 @@
   <div class="wrap">
     <a class="brand" href="./" aria-label="objectPilot home"><img src="./favicon.svg" alt="" width="26" height="26">objectPilot</a>
     <nav class="nav" aria-label="Sections">
+      <a href="#demo">Final demo</a>
       <a href="#status">Status</a>
       <a href="#architecture">How it works</a>
       <a href="#results">Flights</a>
@@ -31,11 +32,11 @@
 <main id="main">
 <section class="wrap hero" id="top">
   <div>
-    <p class="eyebrow">Capstone · RoboMaster TT · updated November 13, 2026</p>
-    <h1>Name an object. <span class="soft">The drone finds its picture and stops in front of it.</span></h1>
-    <p class="lede">objectPilot flies a RoboMaster TT to a printed picture on a wall and stops square in front of it, 0.50 m away. The laptop runs YOLO11s on the drone's video, reads the forward ToF sensor, and after every hover chooses <em>one</em> SDK move.</p>
+    <p class="eyebrow">Capstone · RoboMaster TT · final demo December 10 · updated December 9, 2026</p>
+    <h1>Say the word. <span class="soft">The drone finds that picture at any height, flies to it and follows it.</span></h1>
+    <p class="lede">objectPilot is a RoboMaster TT steered by one spoken word. It searches the room on two height levels for the printed picture you named, flies up to it with stop-and-go SDK steps, and then <em>keeps following</em> the picture as it moves, 0.9 m away. The laptop runs YOLO on the drone's video and reads the forward ToF sensor.</p>
     <div class="actions">
-      <a class="btn primary" href="#status">Where we are ↓</a>
+      <a class="btn primary" href="#demo">Final demo ↓</a>
       <a class="btn" href="https://github.com/jonatl5/posepilot/blob/main/research/STEP_APPROACH.md">Flight procedure ↗</a>
     </div>
   </div>
@@ -90,15 +91,45 @@
   </figure>
 </section>
 
+<section class="wrap section" id="demo">
+  <div class="section-head">
+    <div class="num">Final demo · Dec 10</div>
+    <div>
+      <h2>Three things set our demo apart.</h2>
+      <p class="intro">A typical approach demo flies to a target at a height known in advance, named in code, and stops when it gets there. In ours the operator says the word, the drone finds the picture wherever it hangs, and after it arrives it keeps following the picture as it moves.</p>
+    </div>
+  </div>
+  <div class="grid-3">
+    <article class="card">
+      <p class="kicker">01 · Dynamic tracking</p>
+      <h3>It follows a moving picture.</h3>
+      <p>After the arrival the drone does not land. It switches from stop-and-go steps to continuous <code>rc</code> control: one command every 50 ms, the detector on the newest frame, and the target's motion predicted over the 0.2 s video delay. It holds 0.9 m from the print and stays square to the wall while the print is moved by hand.</p>
+      <p><b>Flown:</b> five flights ended <code>tracked</code>, December 3 to 9. On December 9 the heading stayed 0.8° off the wall normal in the median (December 7: 9°), and the range held at 0.91 m in the median for a 0.9 m goal. The response of each control channel was measured on the aircraft, not assumed.</p>
+    </article>
+    <article class="card">
+      <p class="kicker">02 · Picture at any height</p>
+      <h3>No fixed height.</h3>
+      <p>The print may hang anywhere from 50 to 180 cm. The drone searches on two levels, 170 and 110 cm, twelve views each, looking to both sides first. While the picture is far and small, a second, larger detector (YOLO11m at 960 px) looks too. Once found, the drone climbs or descends until the picture is level with the camera.</p>
+      <p><b>Flown:</b> the first try on November 24 found nothing: in the same 18 frames YOLO11s saw the cup in 2, YOLO11m in 17. With the far detector the December 3 flight arrived in 23 steps and 90 s. Every tracking flight starts this way. <a href="https://github.com/jonatl5/posepilot/blob/main/research/STEP_APPROACH.md#free-height-november-24-2026">Details ↗</a></p>
+    </article>
+    <article class="card">
+      <p class="kicker">03 · Voice input</p>
+      <h3>Say the word.</h3>
+      <p>Before takeoff the operator names the target into the laptop microphone, in English or Chinese. Recognition is offline keyword spotting (Vosk) on a fixed word list, from raw microphone capture with no Windows noise suppression. No word recognized means no takeoff.</p>
+      <p><b>Flown:</b> on November 16 "cup" was recognized at confidence 1.0, then the drone searched and arrived in 32 commands. Three earlier failures were each traced to the audio path (noise gate, key click, dropped samples) and fixed. <a href="https://github.com/jonatl5/posepilot/blob/main/research/STEP_APPROACH.md#spoken-target">Details ↗</a></p>
+    </article>
+  </div>
+</section>
+
 <section class="wrap" id="status" aria-labelledby="status-title">
   <h2 class="visually-hidden" id="status-title" style="position:absolute;left:-999px">Where we are</h2>
   <div class="tiles">
-    <div class="tile"><p class="label">Calibration flight commands answered</p><p class="value">72 / 72</p><p class="note">November 13 · step response measured on the TT</p></div>
-    <div class="tile"><p class="label">Planner approach flights that arrived</p><p class="value">2 of 4</p><p class="note">November 13 · first planner version</p></div>
-    <div class="tile"><p class="label">Changed planner, simulated success</p><p class="value">96.3%</p><p class="note">300 starts with flight-measured step errors</p></div>
-    <div class="tile"><p class="label">Small corrections per approach</p><p class="value">19 → 7</p><p class="note">median, before → after the fixes (simulation)</p></div>
+    <div class="tile"><p class="label">Tracking flights that ended <code>tracked</code></p><p class="value">5</p><p class="note">December 3, 7, 7, 9 and 9 · 30 s of following each</p></div>
+    <div class="tile"><p class="label">Heading off the wall normal while tracking</p><p class="value">0.8°</p><p class="note">median, December 9 · was 9° on December 7</p></div>
+    <div class="tile"><p class="label">First free-height arrival</p><p class="value">23 steps</p><p class="note">December 3 · 90 s, print found in the second view</p></div>
+    <div class="tile"><p class="label">Spoken word recognized in flight</p><p class="value">1.0</p><p class="note">confidence for "cup", November 16 · offline</p></div>
   </div>
-  <p class="callout"><strong>Next →</strong><span>The changed planner has not flown yet. Next flights: 1.5 m straight in, 1.8 m at 30° to the side, then a search among distractor prints.</span></p>
+  <p class="callout"><strong>Next →</strong><span>Final demo on December 10: the spoken word, the height search, the approach and the tracking in one flight. Free height and tracking have flown together five times; voice has flown with the approach, not yet in a tracking flight.</span></p>
 </section>
 
 <section class="wrap section" id="architecture">
@@ -380,10 +411,11 @@
   </div>
   </details>
   <ol class="timeline">
-    <li class="next"><span class="date">Next</span><span class="node"></span><div><h3>Fly the changed planner</h3><p>Straight in, 30° to the side, then a search with distractors. Screen the bottle print and a replacement third print.</p></div></li>
-    <li class="planned"><span class="date">Then</span><span class="node"></span><div><h3>Say the word</h3><p>Pick the target by voice on the laptop microphone, from a fixed word list.</p></div></li>
-    <li class="planned"><span class="date">Dec 3</span><span class="node"></span><div><h3>Feature freeze</h3><p>Pick the most reliable configuration and keep its logs and settings.</p></div></li>
-    <li class="planned"><span class="date">Dec 10 · 15</span><span class="node"></span><div><h3>Final demo, then report</h3><p>Demo on December 10; final report and peer review due December 15.</p></div></li>
+    <li><span class="date">Nov 15–16</span><span class="node"></span><div><h3>Say the word</h3><p>Spoken target before takeoff; after three audio fixes "cup" was recognized at confidence 1.0 and the flight arrived.</p></div></li>
+    <li><span class="date">Nov 24 · Dec 3</span><span class="node"></span><div><h3>Picture at any height</h3><p>Search on two height levels and a far detector. The first try found nothing; on December 3 the drone arrived in 23 steps.</p></div></li>
+    <li><span class="date">Dec 3–9</span><span class="node"></span><div><h3>Dynamic tracking</h3><p>Continuous rc control after the arrival: five flights ended tracked; on December 9 the heading held within 0.8° of the wall normal in the median.</p></div></li>
+    <li class="next"><span class="date">Dec 10</span><span class="node"></span><div><h3>Final demo</h3><p>Voice, height search, approach and tracking in one flight.</p></div></li>
+    <li class="planned"><span class="date">Dec 15</span><span class="node"></span><div><h3>Final report</h3><p>Final report and Peer Review 2.</p></div></li>
   </ol>
 </section>
 
@@ -430,7 +462,7 @@
 </main>
 
 <footer class="footer">
-  <div class="wrap"><span>objectPilot · RoboMaster TT capstone · updated November 13, 2026</span><span>© 2026 jonatl5 · MIT · <a href="https://github.com/jonatl5/posepilot">Source on GitHub</a></span></div>
+  <div class="wrap"><span>objectPilot · RoboMaster TT capstone · updated December 9, 2026</span><span>© 2026 jonatl5 · MIT · <a href="https://github.com/jonatl5/posepilot">Source on GitHub</a></span></div>
 </footer>
 <script src="./site.js?v=2026-11-13" defer></script>
 </body>
