@@ -36,7 +36,7 @@ import numpy as np
 from .core import parse_ext_tof
 from .ground_link import GroundLink
 from .stepwise import check_command, fit_wall_normal, summarize
-from .vision import detect_tiled
+from .vision import detect_crop, detect_tiled, focus_crop, steady
 
 MAX_MOVE_CM = 100
 MAX_TURN_DEG = 90
@@ -138,6 +138,9 @@ class FlightPlan:
     sweep_step_deg: int = 10
     sweep_limit_deg: int = 40
     frames: int = 6
+    quick_frames: int = 0           # a look ends after this many frames once they agree on the target; 0: never
+    fast_speed_cm_s: int = 0        # speed for forward steps of fast_min_cm or more; 0: one speed
+    fast_min_cm: int = 60
     settle_s: float = .5
     hfov_deg: float = 54.
     center_x: float = .08
@@ -219,9 +222,26 @@ class FlightSession:
         self.airborne = False
         self.errors = self.timeouts = self.commands = self.observations = 0
         self.started = self.last = self.last_sent = None
+        self.speed = plan.speed_cm_s
 
     def checklist(self):
         return checklist(self.p)
+
+    def set_speed(self, command):
+        """Long forward steps at the fast speed, every other move at the plan speed."""
+        p = self.p
+        parts = command.split()
+        if not p.fast_speed_cm_s or parts[0] not in ("forward", "back", "left", "right", "up", "down"):
+            return
+        speed = p.fast_speed_cm_s if parts[0] == "forward" and int(parts[1]) >= p.fast_min_cm else p.speed_cm_s
+        if speed == self.speed:
+            return
+        reply = self.a.send(f"speed {speed}", 3.)
+        self.rec.write(dict(event="command", kind="speed", command=f"speed {speed}", reply=reply, seconds=0.))
+        if reply == "ok":
+            self.speed = speed
+        elif speed == p.speed_cm_s:
+            raise Abort("speed_not_restored")      # precise steps are not flown at the fast speed
 
     def mission(self):
         raise NotImplementedError
@@ -346,6 +366,8 @@ class FlightSession:
                 end = height+check_command(command)[1]*(1 if command.startswith("up") else -1)
                 if not p.min_height_cm+10 <= end <= p.max_height_cm-10:
                     raise Abort(f"vertical_blocked: {command} from {height:.0f} cm")
+        if self.airborne and command not in ("takeoff", "land"):
+            self.set_speed(command)
         start = self.clock()
         self.last_sent = command
         reply = self.a.send(command, command_timeout(command, p.speed_cm_s))
@@ -368,7 +390,13 @@ class FlightSession:
         return reply
 
     def observe(self, tag):
-        raw = self.a.observe(self.p.frames)
+        p = self.p
+        if p.quick_frames and tag == "takeoff":
+            raw = self.a.observe(1)                # only the height is used before the climb
+        elif p.quick_frames and tag != "ground":
+            raw = self.a.observe(p.frames, quick=p.quick_frames)
+        else:
+            raw = self.a.observe(p.frames)
         state = raw["state"]
         obs = summarize(raw["frames"], raw["tof"], self.p.label, yaw_deg=state.get("yaw"),
                         height_cm=height_cm(state))
@@ -585,9 +613,10 @@ class CalibrationFlight(FlightSession):
 # -- aircraft --------------------------------------------------------------------------------------
 class TelloAircraft:
     """The delivered TT: FlightLink commands, UDP 8890 state, H.264 video and a YOLO detector."""
+    link_class = FlightLink         # objectpilot.track_flight uses a link that also permits bounded rc
 
     def __init__(self, host, weights, label, confidence=.45, imgsz=640, tile_below_h=.2, far_weights=None,
-                 far_imgsz=960):
+                 far_imgsz=960, focus=False, single_pass=False):
         from .tof_bench import StateListener
         from .vision import YOLODetector
         # While the target is unseen or small (box under tile_below_h of the frame height), each
@@ -601,12 +630,22 @@ class TelloAircraft:
         # on the flight laptop). The first model still sees every frame: it is the one flown close
         # to the print, and YOLO11m lost a cup cut by the top edge on a November 16 arrival.
         self.far = YOLODetector(far_weights, label, confidence, far_imgsz) if far_weights else None
-        self.tile_below_h, self.wide = tile_below_h, True
+        # focus: once a frame of a look holds the target, the far model follows it in one crop
+        # around it at the first model's size. On the December 3 frames: 87 of 90 such crops held
+        # the cup, with the box of the full frame, in 0.13 s against 0.37 s; a crop without the
+        # target sends that frame through both models again.
+        self.tile_below_h, self.wide, self.focus = tile_below_h, True, focus and self.far is not None
+        # single_pass: one look at every frame with the first model, whatever the target's size. For a
+        # model that finds the small prints itself (models/yolo11s_prints.pt, December 10: fine-tuned
+        # on the prints, it found more of them in one pass at 640 than YOLO11s and YOLO11m together).
+        self.single = single_pass
         # The first YOLO call takes seconds on a CPU; pay it here, not inside the first observation.
         for detector in (self.detector, self.far):
             if detector:
                 detector.detect(np.zeros((720, 960, 3), np.uint8), 0., 0)
-        self.link = FlightLink(host)
+        if self.focus:
+            self.far.detect(np.zeros((480, 640, 3), np.uint8), 0., 0, self.detector.imgsz)
+        self.link = self.link_class(host)
         try:
             self.listener = StateListener()
         except BaseException:
@@ -628,13 +667,16 @@ class TelloAircraft:
         labels = set(self.detector.model.names.values())
         return labels & set(self.far.model.names.values()) if self.far else labels
 
-    def set_label(self, label):
-        """Retarget the detector, e.g. after the operator named the print."""
-        if label not in self.labels:
-            raise Abort(f"unknown_label: {label}")
-        self.detector.label = label
-        if self.far:
-            self.far.label = label
+    def set_label(self, label, also=()):
+        """Retarget the detector, e.g. after the operator named the print. also: further labels
+        reported in every frame (the other targets while a tour surveys the wall)."""
+        for name in (label, *also):
+            if name not in self.labels:
+                raise Abort(f"unknown_label: {name}")
+        for detector in (self.detector, self.far):
+            if detector:
+                detector.label, detector.also = label, tuple(also)
+        self.wide = True            # a new target starts unseen
 
     def start(self):
         from .video import LatestVideo
@@ -654,8 +696,12 @@ class TelloAircraft:
     def state(self):
         return clean_state(dict(self.listener.latest), time.monotonic())
 
-    def observe(self, n):
+    def observe(self, n, quick=0):
+        """n frames through the detector and n forward-ToF replies. quick: while the target is
+        small, stop after that many frames once they agree on it (objectpilot.vision.steady)."""
         frames, images = [], []
+        label, crop, followed = self.detector.label, None, False
+        near = []                   # per full frame: did the first model itself find the target
         # Give up only when no new frame has arrived for 3 s, so slow inference does not count as lost video.
         deadline = time.monotonic()+3.
         while len(frames) < n and time.monotonic() < deadline:
@@ -666,9 +712,25 @@ class TelloAircraft:
                 time.sleep(.005)
                 continue
             self.last_frame_id = sample.frame_id
-            if self.wide and self.far:
-                detections = (self.far.detect(sample.image, sample.captured_at, sample.frame_id)
-                              + self.detector.detect(sample.image, sample.captured_at, sample.frame_id))
+            if getattr(self, "single", False):
+                detections = self.detector.detect(sample.image, sample.captured_at, sample.frame_id)
+            elif self.wide and self.far:
+                detections = None
+                if crop is not None:
+                    detections = detect_crop(self.far, sample.image, crop, sample.captured_at, sample.frame_id,
+                                             self.detector.imgsz)
+                    if any(d.label == label for d in detections):
+                        followed = True
+                    else:
+                        detections = crop = None
+                if detections is None:
+                    first = self.detector.detect(sample.image, sample.captured_at, sample.frame_id)
+                    near.append(any(d.label == label for d in first))
+                    detections = self.far.detect(sample.image, sample.captured_at, sample.frame_id)+first
+                    own = [d for d in detections if d.label == label]
+                    if self.focus and own and not getattr(self.detector, "also", ()):   # a survey needs whole frames
+                        height, width = sample.image.shape[:2]
+                        crop = focus_crop(max(own, key=lambda d: d.confidence), width, height)
             elif self.wide:
                 detections = detect_tiled(self.detector, sample.image, sample.captured_at, sample.frame_id)
             else:
@@ -676,6 +738,8 @@ class TelloAircraft:
             frames.append([(d.label, d.cx, d.cy, d.width, d.height, d.confidence) for d in detections])
             images.append(sample.image)
             deadline = time.monotonic()+3.
+            if quick and self.wide and len(frames) >= quick and steady(frames[-quick:], label):
+                break
         tof, answered = [], 0
         for _ in range(n):
             try:
@@ -685,10 +749,16 @@ class TelloAircraft:
                 continue
             answered += 1
             tof.append(parse_ext_tof(reply, start).distance_m)
-        mode = ("full+far" if self.far else "full+tiles") if self.wide else "full"
+        mode = ("full+far" if self.far else "full+tiles") if self.wide and not getattr(self, "single", False) else "full"
+        if followed:
+            mode += "+focus"
         heights = [max((d for d in f if d[0] == self.detector.label), key=lambda d: d[5])[4]
                    for f in frames if any(d[0] == self.detector.label for d in f)]
         self.wide = not (len(heights) >= len(frames)/2 and heights and float(np.median(heights)) >= self.tile_below_h)
+        if near and sum(near) < len(near)/2:
+            # The first model flies alone only once it finds the large target itself: YOLO11s never
+            # found the brown backpack print that YOLO11m labels handbag (December 3 frames).
+            self.wide = True
         return dict(frames=frames, images=images, tof=tof, tof_answered=answered, state=self.state(), detection=mode)
 
     def close(self):
@@ -718,11 +788,11 @@ class SimAircraft:
     def clock(self):
         return self.world.time
 
-    def set_label(self, label):
-        """Retarget: the test world's prints are labelled cup, bottle and bag."""
+    def set_label(self, label, also=()):
+        """Retarget: the test world's prints are labelled cup, bottle and bag (it reports all of them)."""
         self.target = next((t for t in self.world.prints if t.label == label), None)
-        if self.target is None:
-            raise Abort(f"unknown_label: {label}")
+        if self.target is None or not set(also) <= {t.label for t in self.world.prints}:
+            raise Abort(f"unknown_label: {' '.join((label, *also))}")
 
     def send(self, command, timeout):
         if not permitted_flight(command):
@@ -742,8 +812,11 @@ class SimAircraft:
             w.z, self.airborne = 0., False
             w.time += 4.
             return "ok"
-        if command in ("command", "streamon", "streamoff", "stop", "mon", "moff", "mdirection 0") \
-                or command.startswith("speed "):
+        if command.startswith("speed "):
+            if self.airborne:
+                w.speed = int(command.split()[1])
+            return "ok"
+        if command in ("command", "streamon", "streamoff", "stop", "mon", "moff", "mdirection 0"):
             return "ok"
         if not self.airborne:
             return "error Motor stop"
@@ -756,7 +829,7 @@ class SimAircraft:
     def wait(self, seconds):
         self.world.time += seconds
 
-    def observe(self, n):
+    def observe(self, n, quick=0):
         w = self.world
         frames, replies = w.observe()
         state = dict(yaw=w.imu_yaw(), tof=round(w.z*100) if w.z > .1 else 10., h=round(w.z*100),

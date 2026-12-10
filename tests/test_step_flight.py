@@ -186,7 +186,7 @@ def test_far_model_looks_while_the_target_is_small_and_the_first_model_always_lo
         def __init__(self, height):
             self.label, self.height, self.calls = "cup", height, 0
 
-        def detect(self, frame, timestamp, frame_id):
+        def detect(self, frame, timestamp, frame_id, imgsz=None):
             self.calls += 1
             return [Detection(.5, .5, .1, self.height, .8, timestamp, frame_id, self.label)] if self.height else []
 
@@ -202,7 +202,7 @@ def test_far_model_looks_while_the_target_is_small_and_the_first_model_always_lo
 
     aircraft = TelloAircraft.__new__(TelloAircraft)             # no weights, no sockets
     aircraft.detector, aircraft.far = FakeDetector(0.), FakeDetector(.10)
-    aircraft.tile_below_h, aircraft.wide, aircraft.last_frame_id = .2, True, None
+    aircraft.tile_below_h, aircraft.wide, aircraft.last_frame_id, aircraft.focus = .2, True, None, False
     aircraft.video, aircraft.link = FakeVideo(), types.SimpleNamespace(request=no_reply)
     aircraft.listener = types.SimpleNamespace(latest={})
     small = aircraft.observe(2)
@@ -214,3 +214,118 @@ def test_far_model_looks_while_the_target_is_small_and_the_first_model_always_lo
     aircraft.detector.model = aircraft.far.model = types.SimpleNamespace(names={0: "cup", 1: "bottle"})
     aircraft.set_label("bottle")
     assert (aircraft.detector.label, aircraft.far.label) == ("bottle", "bottle")
+    # single_pass: the first model alone looks at every frame, also while the target is small or unseen.
+    single = TelloAircraft.__new__(TelloAircraft)
+    single.detector, single.far, single.single = FakeDetector(.10), None, True
+    single.tile_below_h, single.wide, single.last_frame_id = .2, True, None
+    single.video, single.link = FakeVideo(), types.SimpleNamespace(request=no_reply)
+    single.listener = types.SimpleNamespace(latest={})
+    seen = single.observe(3)
+    assert seen["detection"] == "full" and single.detector.calls == 3 and len(seen["frames"]) == 3
+    single.detector.height = 0.
+    assert single.observe(2)["detection"] == "full" and single.detector.calls == 5          # unseen: still one look a frame
+
+
+def test_focus_follows_the_target_in_one_crop_and_a_steady_look_ends_early():
+    import types
+
+    import numpy as np
+
+    from objectpilot.step_flight import TelloAircraft
+    from objectpilot.vision import Detection, focus_crop, steady
+
+    class FakeFar:
+        """Finds the cup at (0.25, 0.75) of the full frame; in a crop only while `in_crop`."""
+        label, imgsz, in_crop = "cup", 960, True
+
+        def __init__(self):
+            self.shapes = []
+
+        def detect(self, frame, timestamp, frame_id, imgsz=None):
+            self.shapes.append((frame.shape[:2], imgsz))
+            if frame.shape[0] == 720:
+                return [Detection(.25, .75, .06, .10, .7, timestamp, frame_id, "cup")]
+            # the crop starts at (0, 240) and is 640 x 480: the same cup in crop coordinates
+            return [Detection(.375, .625, .09, .15, .8, timestamp, frame_id, "cup")] if self.in_crop else []
+
+    class FakeNear:
+        label, imgsz, calls = "cup", 640, 0
+
+        def detect(self, frame, timestamp, frame_id, imgsz=None):
+            self.calls += 1
+            return []
+
+    class FakeVideo:
+        error, n = None, 0
+
+        def latest(self):
+            self.n += 1
+            return types.SimpleNamespace(frame_id=self.n, image=np.zeros((720, 960, 3), np.uint8), captured_at=0.)
+
+    def no_reply(command, timeout):
+        raise TimeoutError
+
+    def aircraft():
+        a = TelloAircraft.__new__(TelloAircraft)
+        a.detector, a.far = FakeNear(), FakeFar()
+        a.tile_below_h, a.wide, a.last_frame_id, a.focus = .2, True, None, True
+        a.video, a.link, a.listener = FakeVideo(), types.SimpleNamespace(request=no_reply), types.SimpleNamespace(latest={})
+        return a
+
+    assert focus_crop(Detection(.25, .75, .06, .10, .7, 0., 0, "cup"), 960, 720) == (0, 240, 640, 720)
+    a = aircraft()
+    look = a.observe(6, quick=3)
+    assert look["detection"] == "full+far+focus" and len(look["frames"]) == 3 and len(look["tof"]) == 6
+    assert a.far.shapes == [((720, 960), None), ((480, 640), 640), ((480, 640), 640)] and a.detector.calls == 1
+    boxes = [f[0] for f in look["frames"]]
+    assert all(b[1:5] == pytest.approx((.25, .75, .06, .10)) for b in boxes)     # crop boxes in frame coordinates
+    assert len(a.observe(6)["frames"]) == 6                                      # no quick: every frame
+    lost = aircraft()
+    lost.far.in_crop = False                                                     # the crop misses: both models again
+    look = lost.observe(6, quick=3)
+    assert len(look["frames"]) == 3 and lost.detector.calls == 3 and look["detection"] == "full+far"
+    assert all(len(f) == 1 for f in look["frames"])
+    frame = [("cup", .5, .5, .06, .10, .8)]
+    assert steady([frame]*3, "cup") and not steady([frame, [], frame], "cup")
+    assert not steady([frame, frame, [("cup", .56, .5, .06, .10, .8)]], "cup")    # moved
+    assert not steady([frame, frame, [("cup", .5, .5, .06, .13, .8)]], "cup")     # grew
+    assert not steady([frame, frame, [("cup", .5, .5, .06, .10, .3)]], "cup")     # weak
+
+
+def test_long_forward_steps_fly_at_the_fast_speed_and_everything_else_at_the_plan_speed():
+    from dataclasses import replace
+
+    from objectpilot.step_flight import FlightPlan, FlightSession
+
+    class Aircraft:
+        def __init__(self, replies=()):
+            self.sent, self.replies = [], dict(replies)
+
+        def send(self, command, timeout):
+            self.sent.append(command)
+            return self.replies.get(command, "ok")
+
+    class Rows:
+        def write(self, row, images=()):
+            return row
+
+    def session(plan, replies=()):
+        s = FlightSession(Aircraft(replies), plan, Rows(), clock=lambda: 0., echo=lambda *a, **k: None)
+        s.airborne = True
+        return s
+
+    fast = session(replace(FlightPlan(), fast_speed_cm_s=50))
+    for command in ("forward 50", "forward 100", "forward 80", "cw 30", "down 60", "forward 20"):
+        fast.send(command, "test")
+    assert fast.a.sent == ["forward 50", "speed 50", "forward 100", "forward 80", "cw 30", "speed 30", "down 60",
+                           "forward 20"]
+    plain = session(FlightPlan())
+    plain.send("forward 100", "test")
+    assert plain.a.sent == ["forward 100"]                       # as flown: one speed
+    refused = session(replace(FlightPlan(), fast_speed_cm_s=50), {"speed 50": "error"})
+    refused.send("forward 100", "test")
+    assert refused.a.sent == ["speed 50", "forward 100"] and refused.speed == 30
+    stuck = session(replace(FlightPlan(), fast_speed_cm_s=50), {"speed 30": "error"})
+    stuck.send("forward 100", "test")
+    with pytest.raises(Exception, match="speed_not_restored"):
+        stuck.send("forward 20", "test")

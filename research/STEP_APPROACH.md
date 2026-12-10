@@ -100,6 +100,7 @@ Changes made after this flight (simulated and checked on these frames; flown on 
 
 - **`--far-weights models/yolo11m.pt`.** While the target is unseen or small (box under 0.2 of the frame height), every frame goes through YOLO11m at 960 and through the first model at 640, in place of frame + four crops: 0.37 s per frame, was 0.28 s. Once the box is larger, only the first model runs, as in every arrival so far. YOLO11m alone is not used because of the November 16 view above. Without the option the detection is unchanged.
 - **A sighting in fewer than half the frames is looked at again** (`glimpse`, reason `search_glimpse`), as in step 1 above.
+- **A search turn that ends somewhere else is made up by the next one** (December 9, tracking checkout only; see [TRACKING.md](TRACKING.md#the-searches-of-december-9-that-found-nothing-runstrack-09-runstrack-10)): `ccw 30` turned 93° in one flight, and the fixed `cw 60` after it left the target between two views.
 - **The search looks to both sides first** (`search_both_sides`) and no longer ends on a second look at the start view: 12 views per level, was 13. The cup of this flight is in the second view.
 - Both are on with `--free-height` only; the fixed-height flight searches as flown. 40 degree steps were simulated and left out: 14 of 1200 flights `not_found`, against 5 with 30 degrees.
 - `--min-battery-takeoff`.
@@ -167,6 +168,136 @@ Each `summary.json` (and the lines printed after landing) holds a `vertical` blo
 - the height the target was found at, and the height range flown
 - the print-center height the hovers imply, and its difference from the taped height. The same difference at every print height means a height or tape offset; a difference that grows as the print gets lower means the 11.5 degree tilt is off
 - `final_ey`: the box center against the image center at the last look (0.1 is about 4 cm at 0.50 m)
+
+## Two prints in one flight (December 3, 2026; one flight of three arrived)
+
+```bash
+python -m objectpilot.step_approach fly --free-height --class-name handbag cup --weights models/yolo11s.pt --far-weights models/yolo11m.pt --out runs/tour-01
+python -m objectpilot.step_approach fly --free-height --listen --targets 2 --weights models/yolo11s.pt --far-weights models/yolo11m.pt --out runs/tour-02
+python -m objectpilot.step_approach simulate --free-height --targets 2 --episodes 300 --noise configs/tt_step_noise_measured.json --out runs/tour-sim
+```
+
+The aircraft flies to the first print, then to the second, and does not return to the start to search again. `objectpilot.tour.TourPlanner` wraps one `StepPlanner` per print:
+
+1. **Survey.** From the start spot the search pattern runs (the start view, 30° left, 30° right, then clockwise) while the detector reports every target in every frame. Each sighting keeps the bearing (state-stream yaw plus the box offset), the box and the lens height. The survey ends when every target has been seen, or four views after the first target was seen, or after one full turn with the first target seen.
+2. **First approach.** A fresh planner flies to the first print as in a one-target flight. On the way in it measures box height × ToF range for this print.
+3. **Crossing.** At arrival the aircraft is square to the wall and the ToF sweep has given the wall normal. With the two bearings `a` and `b` from the start spot (against the normal) and the start spot's distance from the wall `d` (the first print's box height there, against the measured box height × range), the second print is `d × (tan b − tan a)` along the wall, and its height follows from its box row. The aircraft backs off to 1.0 m (inside forward-ToF range), turns back to the normal if a move turned it, takes the second print's height, and strafes in steps of at most 80 cm. Once the print is in view, what is left to strafe is measured from the box. Then the second print's planner takes over: sweep, centering, final approach.
+4. **Look.** If the second print was not seen in the survey, if the first approach did not end square, or if the crossing ends without the print in view, the aircraft backs straight off to 2.0 m and looks 30° and 60° to each side, on each height level. It never turns round there. A print seen more than 20° off the normal is not approached on that slant: the aircraft turns square again and strafes in front of it first.
+
+The outcome is `arrived` when every print was reached and `partial` when only some were. The `tour` block of `summary.json` holds the sightings, why the survey ended, the crossing plan (metres along the wall, print height) and the hover each print ended on.
+
+### What the December 3 frames say
+
+The saved looks of the December 3 flight, through both models with both labels (`handbag`, `cup`), as the survey runs them:
+
+- In the second view (yaw 135°, lens at 167 cm) YOLO11m found both prints in 6 of 6 frames: the brown backpack print as `handbag` (median 0.44) and the cup (0.70). The survey would have ended there.
+- With the wall normal of that flight (yaw 125°) and the start spot 3.04 m from the wall (from the cup's box height), the two bearings put the cup 0.95 m left of the backpack print, at 88 cm. The hovers of that flight implied 87.6 cm; the tape says 93 cm. The distance between the two prints on the wall has not been taped.
+- YOLO11s never found the backpack print. The first model therefore takes over alone only once it finds the large target itself; for `handbag` both models run to the stand-off (about 2.2 s per look).
+- With the backpack print about 15° off the image center its score fell to 0.12–0.36, and it was found in 2 or 3 of 6 frames.
+- The backpack print's box is larger than the cup's at the same distance (box height × range about 0.30 against 0.246). The tour measures this value for the first print on the way in; it is not needed for the second.
+- The green backpack print scored 0.12–0.28 as `handbag`. Take it off the wall for a `handbag` flight: two prints of one class give the planner two boxes to choose from.
+- The median 0.44 is under the planner's 0.45, so the approach to the backpack print starts as a candidate: centered, then one or two 40 cm steps toward it.
+
+### Simulation
+
+Seeds 60000–60299, flight-measured noise, the first print from `stepsim.scenario`, the second drawn from the other two (1 or 2 m along the wall). A print counts as reached by the one-target rule (8 cm, 8°, height 8 cm), scored on the true pose of its last hover.
+
+| | Free height | Fixed height |
+|---|---|---|
+| Both prints reached | 93.0% | 92.0% |
+| First print | 96.7% | 94.3% |
+| Second print, after the first was reached | 96.3% | 96.9% |
+| Survey saw both prints | 66% | 61% |
+| Second print by crossing | 231 flights, 96.5% | 178 flights, 100% |
+| Crossing plan error (median) | 7 cm along the wall, 2 cm in height | 5 cm, 0.4 cm |
+| Time between the prints, crossing (median) | 60 s | 50 s |
+| Second print by looking from 2 m | 69 flights, 95.7%, 86 s | 112 flights, 92.0%, 75 s |
+| Whole flight (median) | 161 s, 50 commands | 148 s, 46 commands |
+| Closest to the wall | 0.41 m | 0.36 m |
+
+Free height over 900 further seeds (61000–61899): 95.3% both, crossing 98.1%, looking 96.4%, closest 0.36 m.
+
+Two fallbacks were tried and replaced:
+- Backing off to 1.5 m and letting the second planner search with full turns: 72% of 58 flights, and one flight stepped toward a weak sighting from 1.3 m and came within 0.30 m of the wall.
+- Approaching a print found from 2 m on the slant it was seen at (55° off the normal): the forward ToF reads long there, and one of 900 flights came within 0.27 m.
+
+The test world does not model what limits the real survey: detection confidence, two prints of one class, and detection far off the image center.
+
+### Two spoken targets
+
+With `--listen --targets 2` the question after the checklist asks for the targets in visiting order. Both names in one utterance work ("bag, cup"), and so does one name per recording; typing works too. The order comes from the word times of both language models: where the two models hear one sound as two labels, the more confident word counts. Recorded single-word clips of the three targets (English and Chinese), joined in pairs with 0.4 s between them: 32 of 32 pairs came back in spoken order. No two-word utterance has been recorded live.
+
+### Closing in on the first print (`--close-m`; flown once at 0.25 m)
+
+```bash
+python -m objectpilot.step_approach fly --free-height --class-name handbag cup --close-m 0.15 --weights models/yolo11s.pt --far-weights models/yolo11m.pt --out runs/tour-close-01
+```
+
+With `--close-m 0.15` the lens goes to about 15 cm from the wall at the first print; the second print keeps the 0.50 m stand-off. Allowed values are 0.15 m to the stand-off minus 0.20 m. Without the option nothing changes.
+
+- The first print's planner stops at `close-m` + 0.50 m (0.65 m) and does everything it does at a stand-off: sweep, centering, height, hold. Nothing is corrected sideways or in height after that.
+- From there the aircraft steps forward by the forward ToF alone, in two steps (about 28 cm, then what is left). At 15 cm the print is cut by every image edge, so the detector has no part in it.
+- The last step is sized from two looks and the shorter reading counts. With one look, twice as many simulated flights came within 10 cm of the wall (14 of 900 against 7).
+- SDK moves are at least 20 cm. A hover 8 to 17 cm short of the goal backs off 20 cm and makes one step of 28 cm or more; without that, 100 of 900 flights stayed 23 cm or more from the wall.
+- During the close-in the flight layer's forward limit goes from 0.32 m to 0.08 m and the planner backs out under 0.10 m. Both return to their usual values once the aircraft has backed away. A failed forward step is not repeated blind; the next look decides.
+- The aircraft spends two looks (about 1.7 s) at the close distance, then backs straight off to 1.0 m for the crossing, or to 2.0 m for the look. A longer hold there was removed: each further look is one more reading that can fall under the limit.
+
+Seeds 61000–61899 with flight-measured noise, free height, 895 flights that reached the close-in:
+
+| | |
+|---|---|
+| Lens to wall at the end of the close-in | mean 17.6 cm, SD 3.0 cm, range 9.1–33.9 cm |
+| 9–12 cm / 12–18 cm / 18–23 cm / 23 cm or more | 29 / 447 / 394 / 25 flights |
+| Closest approach of a whole flight | 8.9 cm at the lowest; under 10 cm in 7 flights |
+| Sideways from the print center | median 4.4 cm; over 8 cm in 182 flights |
+| Both prints reached (the second by the usual 8 cm rule) | 892 of 900 |
+| Stopped by the flight layer (`too_close`: back 20 cm, land) | 2 of 900 |
+| Whole flight (median) | 170 s, 53 commands (162 s, 51 without the close-in) |
+
+The end distance cannot be made much tighter with SDK moves: a 20 cm step scatters by about 2 cm, falls short by 9% on average, and one hover's ToF reading is off by about 1.3 cm. The planner does not lengthen its steps for the shortfall, so the aircraft ends 3 cm far on average and not near. The two stopped flights: a last step that went 6 cm long, and a hover at a true 9 cm that read 8.0 cm.
+
+`--close-m 0.25` over the same seeds: mean 27.5 cm, SD 2.8 cm, range 20.5–44.3 cm; closest approach 17.2 cm; 896 of 900 reached both prints and none was stopped.
+
+Not measured, and not in the test world:
+- The forward ToF was bench-tested down to 0.25 m. Its readings from 0.10 to 0.25 m are assumed to behave as they do farther out.
+- The propeller guards reach ahead of the lens. That distance has not been measured, so the guards are closer to the wall than the numbers above.
+- The air near a wall: the hover may drift more at 15 cm than in the open room where the step scatter was measured.
+
+Fly `--close-m 0.25` first: the ToF is measured to there and the guards keep a wider margin. Go to 0.15 after that flight's log shows where the close-in ended (`close` in the `tour` block of `summary.json`, with the ToF reading).
+
+### Flights on December 3 (16:24-16:29)
+
+All three: `--free-height --class-name handbag cup --close-m 0.25`, both models. Logs in `runs/tour-close-01` to `-03`.
+
+| Flight | Start | Result |
+|---|---|---|
+| `tour-close-01` | not facing the wall | Stopped by the operator at 99 s. The survey took a `handbag` box at 0.35 (5 of 6 frames, low in the frame, box center at 0.86 of the height) as the first target and ended without the cup. The planner then stepped 40 cm toward boxes at 0.29-0.30 twice. |
+| `tour-close-02` | not facing the wall | Stopped by the operator at 55 s. The cup was seen (0.68, later 0.31 centered); the `handbag` sighting was a box at 0.32-0.33, again low in the frame (0.85). One 40 cm step toward it. |
+| `tour-close-03` | facing the wall | Arrived at both prints: 38 planner commands, 153 s. Both prints in the first view (`handbag` 0.71, cup 0.89), so the survey made no turn. |
+
+The third flight:
+- Close-in at the backpack print: from ToF 0.727 m, `forward 26` (moved 23 cm), a second look, `forward 24` (moved 21 cm), ending at ToF 0.28 m for a goal of 0.25 m. Two looks there (0.280, 0.277), then `back 72` to 0.99 m.
+- Crossing: planned 0.49 m to the left with the cup at 119 cm; one `left 45`, and the cup was in view at 0.96. Its planner arrived at ToF 0.52 m with the lens at 124 cm (implied cup height 114 cm).
+- The state height read 167 cm before the last close-in step and 150 cm after it. Whether the aircraft sank or the downward sensor read something else near the wall is not known.
+
+What the first two flights show:
+- The survey accepts a sighting under the planner's 0.45 threshold as a full sighting when it is in half of the frames. In both flights that box was not the brown backpack print (in the frames of the earlier December 3 flight the print scored a median 0.44 near the image center, and here the boxes sat at the bottom of the frame at 0.29-0.35). What the detector saw there has not been checked in the saved frames.
+- Not done yet: a survey sighting under 0.45 should count as weak, and between two sightings of one label the more confident one should win over the more central one.
+
+### First flights
+
+Battery 70% or more; the flight refuses to take off under 60% and lands after 7 minutes.
+
+| Flight | Command | Start | What it shows |
+|---|---|---|---|
+| 1 | `--class-name handbag cup` (green backpack print off the wall) | the December 3 spot | Survey, the backpack print through YOLO11m to the stand-off, the crossing to the cup |
+| 2 | `--listen --targets 2`, "bag", "cup" | the same | Two spoken names |
+| 3 | `--class-name cup handbag` | the same | The crossing in the other direction, upward |
+| 4 | `--class-name handbag cup --close-m 0.25`, then `--close-m 0.15` | the same | The close-in at the first print |
+
+The bottle print is not in this list: in the December 3 looks it showed in one view only, cut by the top image edge (lens at 167 cm).
+
+Clear the wall between the prints and 2 m of floor to both sides of the path. If the look fallback runs, the aircraft backs off to 2 m from the wall in front of the first print.
 
 ## Spoken target
 
@@ -329,4 +460,5 @@ With the flight-measured noise, the planner as flown on November 13 reaches 71.0
 - Detection confidence is not modeled in the test world (every simulated detection scores 0.9), so the candidate search is covered by unit tests and the flight frames only.
 - Detection against viewing angle is assumed (falling from 35° to 65°). Measure it on the stand before trusting oblique starts.
 - Only the cup print is measured. The bottle and third prints, and their sizes, are unscreened.
+- The two-print flight has not flown. It assumes one flat wall, a clear strip between the prints, and both prints in view from the start spot for the crossing. YOLO11m has not been tried on the backpack print closer than about 2.9 m.
 - Free height has arrived once (December 3, one print height, one start). Its range estimate beyond ToF range (0.246 / box height) is the cup print's; another print or a real object needs its own value.

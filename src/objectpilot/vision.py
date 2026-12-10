@@ -38,15 +38,16 @@ class YOLODetector:
         from ultralytics import YOLO
         self.model = YOLO(weights)
         self.label, self.confidence, self.imgsz = label, confidence, imgsz
+        self.also = ()              # further labels to report (a flight to several targets)
         if label not in self.model.names.values():
             raise ValueError(f"Unknown class {label}; choose from {self.model.names}")
 
-    def detect(self, frame, timestamp, frame_id):
-        result = self.model.predict(frame,imgsz=self.imgsz,conf=self.confidence,device="cpu",verbose=False)[0]
+    def detect(self, frame, timestamp, frame_id, imgsz=None):
+        result = self.model.predict(frame,imgsz=imgsz or self.imgsz,conf=self.confidence,device="cpu",verbose=False)[0]
         detections = []
         for box in result.boxes:
             label = result.names[int(box.cls.item())]
-            if label == self.label:
+            if label == self.label or label in self.also:
                 cx,cy,w,h = box.xywhn[0].cpu().tolist()
                 detections.append(Detection(cx,cy,w,h,float(box.conf.item()),timestamp,frame_id,label))
         return detections
@@ -110,8 +111,37 @@ def detect_tiled(detector, frame, timestamp, frame_id, frac=2/3):
     """
     h, w = frame.shape[:2]
     out = list(detector.detect(frame, timestamp, frame_id))
-    for x0, y0, x1, y1 in tile_boxes(w, h, frac):
-        cw, ch = x1-x0, y1-y0
-        for d in detector.detect(frame[y0:y1, x0:x1], timestamp, frame_id):
-            out.append(replace(d, cx=(x0+d.cx*cw)/w, cy=(y0+d.cy*ch)/h, width=d.width*cw/w, height=d.height*ch/h))
+    for crop in tile_boxes(w, h, frac):
+        out += detect_crop(detector, frame, crop, timestamp, frame_id)
     return out
+
+
+def detect_crop(detector, frame, crop, timestamp, frame_id, imgsz=None):
+    """Detections inside one crop (x0, y0, x1, y1) of the frame, in full-frame coordinates."""
+    h, w = frame.shape[:2]
+    x0, y0, x1, y1 = crop
+    cw, ch = x1-x0, y1-y0
+    found = detector.detect(frame[y0:y1, x0:x1], timestamp, frame_id, imgsz) if imgsz else \
+        detector.detect(frame[y0:y1, x0:x1], timestamp, frame_id)
+    return [replace(d, cx=(x0+d.cx*cw)/w, cy=(y0+d.cy*ch)/h, width=d.width*cw/w, height=d.height*ch/h) for d in found]
+
+
+def focus_crop(detection, width, height, frac=2/3):
+    """The crop of `frac` of the frame centered on a detection, moved inside the frame."""
+    cw, ch = int(round(width*frac)), int(round(height*frac))
+    x0 = int(min(max(detection.cx*width-cw/2, 0), width-cw))
+    y0 = int(min(max(detection.cy*height-ch/2, 0), height-ch))
+    return x0, y0, x0+cw, y0+ch
+
+
+def steady(frames, label, confidence=.45, shift=.03, growth=1.15):
+    """True if every frame holds the label at `confidence` or more, at one place and one size.
+
+    frames: per frame, (label, cx, cy, w, h, confidence) tuples as the flight layer logs them.
+    """
+    best = [max((d for d in f if d[0] == label), key=lambda d: d[5], default=None) for f in frames]
+    if not best or any(d is None or d[5] < confidence for d in best):
+        return False
+    first = best[0]
+    return all(abs(d[1]-first[1]) <= shift and abs(d[2]-first[2]) <= shift
+               and 1/growth <= d[4]/first[4] <= growth for d in best)
