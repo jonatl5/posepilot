@@ -175,3 +175,29 @@ def test_cli_free_height_search_looks_both_ways_uses_glimpses_and_takes_a_batter
     fixed = load_log(tmp_path/"fixed"/"episode-60000"/"flight.jsonl")[0]
     assert not fixed["planner"]["search_both_sides"] and not fixed["planner"]["glimpse"]      # as flown
     assert fixed["plan"]["min_battery_takeoff"] == 40
+
+
+def test_fast_flight_takes_one_long_fast_step_from_far_away_and_arrives(tmp_path):
+    from dataclasses import replace
+
+    from objectpilot.step_approach import FAST, FAST_PLAN
+    config = approach_config(**FAST)
+    flight, aircraft, recorder = sim_flight((-2.6, .1, 0.), plan=replace(approach_plan(config), **FAST_PLAN), config=config)
+    assert flight.run(confirm=lambda text: True) == "arrived"
+    commands = [r["command"] for r in recorder.rows if r["event"] == "command" and r["kind"] != "preflight"]
+    assert all(permitted_flight(c) for c in commands)
+    k = commands.index("speed 50")
+    assert commands[k+1] == "forward 100"
+    after = [c for c in commands[k+2:] if c.split()[0] in ("forward", "back", "left", "right", "up", "down")]
+    assert commands[commands.index(after[0])-1] == "speed 30" or int(after[0].split()[1]) >= 60    # precise steps: slow
+    assert sum(c.startswith("speed") for c in commands) <= 4
+    summary = flight_summary(recorder.rows)
+    assert summary["commands_by_reason"]["approach_far"] >= 1 and summary["time"]["commands"] == summary["planner_commands"]
+    slow, _, slow_rows = sim_flight((-2.6, .1, 0.))
+    assert slow.run(confirm=lambda text: True) == "arrived"
+    assert flight.planner.commands < slow.planner.commands
+    out = tmp_path/"fast"
+    assert main(["simulate", "--free-height", "--fast", "--episodes", "2", "--keep-logs", "1", "--out", str(out)]) == 0
+    start = load_log(out/"episode-60000"/"flight.jsonl")[0]
+    assert start["planner"]["far_step_max_m"] == 1. and start["plan"]["quick_frames"] == 3
+    assert start["plan"]["fast_speed_cm_s"] == 50 and start["planner"]["lateral_tol_m"] == .04

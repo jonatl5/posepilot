@@ -320,7 +320,8 @@ class KeywordRecognizer:
     """Vosk grammar-mode recognition with an English and a Chinese model.
 
     Each model's grammar is the vocabulary phrases it knows plus [unk]. Words at confidence
-    min_conf or more from both models are joined into the text that match_target reads.
+    min_conf or more from both models are joined, in the order they were said, into the text
+    that match_target reads. The detail rows are [word, confidence, start s, end s].
     """
 
     def __init__(self, vocabulary, model_dir=None, min_conf=.5):
@@ -350,9 +351,11 @@ class KeywordRecognizer:
             recognizer.SetWords(True)
             recognizer.AcceptWaveform(pcm)
             result = json.loads(recognizer.FinalResult()).get("result", [])
-            detail[language] = [[w["word"], round(w["conf"], 2)] for w in result]
-            words += [w["word"] for w in result if w["word"] != "[unk]" and w["conf"] >= self.min_conf]
-        return " ".join(words), detail
+            detail[language] = [[w["word"], round(w["conf"], 2), round(w.get("start", 0.), 2),
+                                 round(w.get("end", 0.), 2)] for w in result]
+            words += [(w.get("start", 0.), len(words), w["word"]) for w in result
+                      if w["word"] != "[unk]" and w["conf"] >= self.min_conf]
+        return " ".join(word for _, _, word in sorted(words)), detail
 
 
 def download(model_dir=None, echo=print):
@@ -378,7 +381,7 @@ def resolve_by_confidence(detail, vocabulary, margin=.25):
     with clearly more confidence (summed, at least `margin` ahead), else None."""
     totals = {}
     for words in detail.values():
-        for word, confidence in words:
+        for word, confidence, *_ in words:
             label = match_target(word, vocabulary).label if word != "[unk]" else None
             if label:
                 totals[label] = totals.get(label, 0.)+confidence
@@ -419,7 +422,7 @@ def ask_target(vocabulary, listen, recognize, input_fn=input, echo=print, attemp
                 match = Match(label, "matched_by_confidence", match.phrases)
         records.append(dict(record, label=match.label, reason=match.reason, phrases=match.phrases))
         heard = record["text"] if typed else " | ".join(
-            f"{language}: " + (" ".join(f"{w} {c:.2f}" for w, c in words) or "-")
+            f"{language}: " + (" ".join(f"{w} {c:.2f}" for w, c, *_ in words) or "-")
             for language, words in record["detail"].items())
         echo(f"  heard: {heard} -> {match.label or match.reason}")
         if match.label:
@@ -427,9 +430,86 @@ def ask_target(vocabulary, listen, recognize, input_fn=input, echo=print, attemp
     return None, records
 
 
-def voice_chooser(vocabulary, model_dir=None, device=None, echo=print, input_fn=input):
-    """A target chooser for the approach flight. Loads the models now, before any network use."""
+def spoken_labels(detail, vocabulary, min_conf=.5):
+    """The labels in the order they were said, from both language models' timed words.
+
+    The two models hear the same sound; where their words overlap in time and name different
+    labels, the more confident word counts. Words without times keep their order per model.
+    """
+    heard = []
+    for words in detail.values():
+        for k, entry in enumerate(words):
+            word, confidence = entry[0], entry[1]
+            label = match_target(word, vocabulary).label if word != "[unk]" and confidence >= min_conf else None
+            if label:
+                start, end = (entry[2], entry[3]) if len(entry) >= 4 else (float(k), k+.5)
+                heard.append((start, end, confidence, label))
+    kept = []
+    for start, end, confidence, label in sorted(heard):
+        if kept and label != kept[-1][3] and start < kept[-1][1]-.05:
+            if confidence > kept[-1][2]:
+                kept[-1] = (kept[-1][0], max(end, kept[-1][1]), confidence, label)
+            continue
+        kept.append((start, end, confidence, label))
+    labels = []
+    for *_, label in kept:
+        if label not in labels:
+            labels.append(label)
+    return labels
+
+
+def ask_targets(vocabulary, listen, recognize, count=2, input_fn=input, echo=print, attempts=None):
+    """Ask until the operator has named `count` different targets, in visiting order.
+
+    The names may come in one utterance ("bag, then cup") or one at a time; typing works too.
+    Returns (labels or None, attempts as dicts) like ask_target; a record's labels are the
+    targets that attempt added.
+    """
+    chosen, records = [], []
+    for attempt in range(1, (attempts or count+3)+1):
+        what = (f"the {count} targets in visiting order" if not chosen
+                else f"target {len(chosen)+1} of {count} (after {', '.join(chosen)})")
+        typed = input_fn(f"Press Enter and say {what} ({examples(vocabulary)}), or type: ").strip()
+        record = dict(attempt=attempt, source="typed" if typed else "voice", text=typed or None)
+        if not typed:
+            audio, info = listen()
+            record.update(info)
+            if audio is None or len(audio) == 0:
+                echo("  no audio recorded")
+                records.append(dict(record, label=None, labels=[], reason="no_audio"))
+                continue
+            if info.get("heard") is False:
+                echo("  no clear voice detected; recognizing the whole recording anyway")
+            record["audio"] = audio
+            record["text"], record["detail"] = recognize(audio)
+        match = match_target(record["text"], vocabulary)
+        labels = spoken_labels(record["detail"], vocabulary) if record.get("detail") else []
+        if not labels:
+            labels = [label for label, _ in match.phrases]
+        new = []
+        for label in labels:
+            if label not in chosen+new and len(chosen)+len(new) < count:
+                new.append(label)
+        chosen += new
+        reason = match.reason if not new else "matched"
+        records.append(dict(record, label=new[0] if new else None, labels=new, reason=reason, phrases=match.phrases))
+        heard = record["text"] if typed else " | ".join(
+            f"{language}: " + (" ".join(f"{w} {c:.2f}" for w, c, *_ in words) or "-")
+            for language, words in record["detail"].items())
+        echo(f"  heard: {heard} -> {', '.join(new) or ('already named' if labels else reason)}")
+        if len(chosen) == count:
+            echo(f"  targets: {', then '.join(chosen)}")
+            return chosen, records
+    return None, records
+
+
+def voice_chooser(vocabulary, model_dir=None, device=None, echo=print, input_fn=input, count=1):
+    """A target chooser for the approach flight. Loads the models now, before any network use.
+    count: targets to ask for; above 1 the chooser returns the labels in visiting order."""
     recognize = KeywordRecognizer(vocabulary, model_dir)
+    if count > 1:
+        return lambda: ask_targets(vocabulary, lambda: record_utterance(device, echo=echo), recognize, count,
+                                   input_fn=input_fn, echo=echo)
     return lambda: ask_target(vocabulary, lambda: record_utterance(device, echo=echo), recognize,
                               input_fn=input_fn, echo=echo)
 
@@ -450,6 +530,7 @@ def main(argv=None):
     listen = sub.add_parser("listen", help="microphone test without the aircraft")
     listen.add_argument("--mic", type=int, default=None, help="input device index (default: best path to the default mic)")
     listen.add_argument("--save", help="write the last utterance to this WAV file")
+    listen.add_argument("--targets", type=int, default=1, help="ask for this many targets in visiting order")
     clip = sub.add_parser("file", help="recognize a 16-bit WAV file")
     clip.add_argument("wav")
     a = parser.parse_args(argv)
@@ -478,9 +559,14 @@ def main(argv=None):
         start = time.perf_counter()
         text, detail = recognize(load_wav(a.wav))
         match = match_target(text, vocabulary)
-        print(f"{detail} [{time.perf_counter()-start:.2f} s] -> {match.label or match.reason}")
-        return 0 if match.label else 1
-    label, records = ask_target(vocabulary, lambda: record_utterance(a.mic), recognize)
+        ordered = spoken_labels(detail, vocabulary)
+        print(f"{detail} [{time.perf_counter()-start:.2f} s] -> {match.label or match.reason}; "
+              f"in spoken order: {ordered}")
+        return 0 if match.label or ordered else 1
+    if a.targets > 1:
+        label, records = ask_targets(vocabulary, lambda: record_utterance(a.mic), recognize, a.targets)
+    else:
+        label, records = ask_target(vocabulary, lambda: record_utterance(a.mic), recognize)
     voiced = [r for r in records if "audio" in r]
     if voiced:
         last = voiced[-1]

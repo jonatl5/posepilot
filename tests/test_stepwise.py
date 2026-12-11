@@ -302,6 +302,50 @@ def test_search_looks_again_at_a_glimpse_and_approaches_it_when_it_shows_twice()
     assert StepPlanner().decide(side).command == "cw 30"                              # flown default: not used
 
 
+def test_search_turn_makes_up_for_a_turn_that_ended_somewhere_else():
+    # December 9, runs/track-10: `ccw 30` turned 93 degrees (state yaw 7 to -86). The next view belongs
+    # 30 degrees right of the start, at yaw 37, not 60 degrees right of wherever the aircraft ended.
+    planner = StepPlanner(StepConfig(search_both_sides=True))
+    assert planner.decide(obs(box=None, yaw=7.)).command == "ccw 30"
+    planner.applied("ccw 30", "ok")
+    assert planner.decide(obs(box=None, yaw=-86.)).command == "cw 123"
+    planner.applied("cw 123", "ok")
+    assert planner.decide(obs(box=None, yaw=37.)).command == "cw 30"          # on the grid again
+    # A turn that fell short is made up the same way, and one that went too far in its own direction is turned back.
+    short = StepPlanner()
+    assert short.decide(obs(box=None, yaw=0.)).command == "cw 30"
+    short.applied("cw 30", "ok")
+    assert short.decide(obs(box=None, yaw=10.)).command == "cw 50"
+    far = StepPlanner()
+    assert far.decide(obs(box=None, yaw=0.)).command == "cw 30"
+    far.applied("cw 30", "ok")
+    assert far.decide(obs(box=None, yaw=100.)).command == "ccw 40"            # the view at 60 degrees
+    # A turn the aircraft refused is sent again first, and is not counted as missed.
+    refused = StepPlanner()
+    assert refused.decide(obs(box=None, yaw=0.)).command == "cw 30"
+    refused.applied("cw 30", "error")
+    again = refused.decide(obs(box=None, yaw=0.))
+    assert (again.command, again.reason) == ("cw 30", "queued")
+    refused.applied("cw 30", "ok")
+    assert refused.decide(obs(box=None, yaw=30.)).command == "cw 30"
+    # Without IMU yaw nothing is measured, and the steps are the fixed ones.
+    blind = StepPlanner()
+    assert [blind.decide(obs(box=None)).command for _ in range(3)] == ["cw 30"]*3
+
+
+def test_a_look_at_a_candidate_between_two_search_turns_is_not_made_up_for():
+    planner = StepPlanner()
+    assert planner.decide(obs(box=None, yaw=0.)).command == "cw 30"
+    planner.applied("cw 30", "ok")
+    edge = obs(box=(.8, .3, .07, .12), yaw=25., conf=.30)                     # the turn fell 5 degrees short
+    look = planner.decide(edge)
+    assert look.reason == "search_candidate" and look.command.startswith("cw ")
+    planner.applied(look.command, "ok")
+    yaw = 25.+int(look.command.split()[1])
+    # From where it looked, as before: 30 degrees and the learned shortfall of 2.5, not the 5 degrees missed as well.
+    assert planner.decide(obs(box=None, yaw=yaw)).command == "cw 32"
+
+
 def test_search_looks_to_both_sides_of_the_start_view_first():
     planner = StepPlanner(StepConfig(search_both_sides=True))
     commands = [planner.decide(obs(box=None)).command for _ in range(11)]
@@ -312,3 +356,36 @@ def test_search_looks_to_both_sides_of_the_start_view_first():
     assert levels.decide(obs(box=None, height=168.)).command == "down 58"
     assert [levels.decide(obs(box=None, height=112.)).command for _ in range(11)] == ["cw 30"]*11   # on from there
     assert levels.decide(obs(box=None, height=112.)).outcome == "not_found"
+
+
+def test_far_away_one_long_step_replaces_several_short_ones():
+    def step(box, seen=1., **fields):
+        planner = StepPlanner(StepConfig(**fields))
+        return planner.decide(StepObservation(box, seen, None, conf=.8))
+
+    far = dict(far_step_max_m=1.0)
+    long = step((.5, .5, .057, .0864), **far)                # December 3, 2.55 m: 0.246/0.0864 = 2.85 m
+    assert (long.command, long.reason) == ("forward 100", "approach_far")
+    assert step((.5, .5, .09, .135), **far).command == "forward 62"          # 1.82 m: to 1.20 m, where ToF takes over
+    assert step((.5, .5, .11, .16), **far).command == "forward 40"           # 1.54 m: the usual step is longer
+    assert step((.5, .5, .057, .0864)).command == "forward 50"               # as flown
+    assert step((.5, .5, .057, .0864), seen=.67, **far).command == "forward 50"      # not in every frame
+    assert step((.5, .5, .057, .0864), label="bottle", **far).command == "forward 50"    # size_k is the cup print's
+    assert step((.02, .5, .04, .0864), center_x_far=.6, **far).command == "forward 50"   # cut by the left edge
+    learned = StepPlanner(StepConfig(**far))
+    learned.move_scales = [.8, .8, .8]                       # moves fall 20% short: still at most a 100 cm command
+    assert learned.decide(StepObservation((.5, .5, .057, .0864), 1., None, conf=.8)).command == "forward 100"
+
+
+def test_far_away_centering_and_levelling_are_coarse():
+    off_center = StepObservation((.58, .5, .057, .0864), 1., None, conf=.8)          # 4 degrees off the image center
+    assert StepPlanner().decide(off_center).reason == "face_target"
+    assert StepPlanner(StepConfig(center_x_far=.10)).decide(off_center).reason == "approach"
+    near = StepObservation((.58, .5, .2, .30), 1., .9, conf=.8)                      # with ToF range: fine centering
+    assert StepPlanner(StepConfig(center_x_far=.10)).decide(near).reason == "face_target"
+    high = StepObservation((.48, .398, .086, .13), 1., None, conf=.8, height_cm=111.)   # December 3: 13 cm high at 1.9 m
+    flown = dict(stand_off_m=.50, minimum_m=.35)
+    assert [free(**flown).decide(high).command, free(**flown).decide(high).reason] == ["down 33", "level"]   # then up 20
+    assert free(level_range_tol_far=.12, **flown).decide(high).reason == "approach"
+    way_high = StepObservation((.5, .575, .055, .079), 1., None, conf=.8, height_cm=168.)
+    assert free(level_range_tol_far=.12, **flown).decide(way_high).command == "down 60"   # far off: still levelled

@@ -8,8 +8,9 @@ import pytest
 
 from objectpilot.step_approach import ApproachFlight, MemoryRecorder, approach_plan
 from objectpilot.step_flight import SimAircraft
-from objectpilot.voice import (Endpointer, ask_target, examples, load_vocabulary, load_wav, main, match_target,
-                               record_utterance, resample, resolve_by_confidence, save_wav, voicing)
+from objectpilot.voice import (Endpointer, ask_target, ask_targets, examples, load_vocabulary, load_wav, main,
+                               match_target, record_utterance, resample, resolve_by_confidence, save_wav,
+                               spoken_labels, voicing)
 
 VOCABULARY = load_vocabulary()
 # Chinese test sentences as escapes: the repository check keeps tracked files ASCII.
@@ -214,3 +215,50 @@ def test_disagreeing_language_models_resolve_to_the_clearly_more_confident_label
     cup_word = "\u676f\u5b50"
     assert resolve_by_confidence({"en": [["bag", .71]], "zh": [[cup_word, 1.0]]}, VOCABULARY) == "cup"
     assert resolve_by_confidence({"en": [["bag", .9]], "zh": [[cup_word, 1.0]]}, VOCABULARY) is None
+
+
+def test_labels_come_back_in_the_order_they_were_said_across_both_language_models():
+    cup_word, bottle_word = "\u676f\u5b50", "\u74f6\u5b50"
+    # English "bag", then Chinese "cup": each model hears the other's word as [unk].
+    detail = {"en": [["bag", 1., .4, .8], ["[unk]", 1., 1.3, 1.8]], "zh": [["[unk]", 1., .4, .8], [cup_word, .9, 1.3, 1.8]]}
+    assert spoken_labels(detail, VOCABULARY) == ["handbag", "cup"]
+    detail = {"en": [["[unk]", 1., .4, .8], ["bag", 1., 1.3, 1.8]], "zh": [[cup_word, .9, .4, .8], ["[unk]", 1., 1.3, 1.8]]}
+    assert spoken_labels(detail, VOCABULARY) == ["cup", "handbag"]
+    # One sound heard as two labels: the more confident word counts, and a word said twice counts once.
+    detail = {"en": [["bag", .6, .4, .8], ["cup", 1., 1.2, 1.6], ["cup", 1., 2., 2.4]], "zh": [[bottle_word, .9, .45, .85]]}
+    assert spoken_labels(detail, VOCABULARY) == ["bottle", "cup"]
+    assert spoken_labels({"en": [["bag", .3, .4, .8], ["[unk]", 1., 1., 1.4]], "zh": []}, VOCABULARY) == []
+    assert spoken_labels({"en": [["bag", .9], ["cup", .9]], "zh": []}, VOCABULARY) == ["handbag", "cup"]     # no times
+
+
+def test_ask_targets_takes_the_names_in_one_sentence_or_one_at_a_time():
+    quiet = lambda *a: None
+    labels, records = ask_targets(VOCABULARY, None, None, 2, input_fn=lambda prompt: "bag, then the cup", echo=quiet)
+    assert labels == ["handbag", "cup"] and records[0]["labels"] == ["handbag", "cup"]
+    info = dict(capture="test", gated=False, noise=0.)
+    heard = iter([{"en": [["cup", 1., .5, .9]], "zh": []}, {"en": [["cup", 1., .5, .9]], "zh": []},
+                  {"en": [["backpack", 1., .5, 1.1]], "zh": []}])
+    prompts = []
+
+    def typed(prompt):
+        prompts.append(prompt)
+        return ""
+    labels, records = ask_targets(VOCABULARY, lambda: (np.zeros(800, np.float32), info),
+                                  lambda audio: (lambda detail: (" ".join(w[0] for w in detail["en"]), detail))(next(heard)),
+                                  2, input_fn=typed, echo=quiet)
+    assert labels == ["cup", "handbag"] and [r["labels"] for r in records] == [["cup"], [], ["handbag"]]
+    assert "2 targets in visiting order" in prompts[0] and "target 2 of 2 (after cup)" in prompts[1]
+    labels, records = ask_targets(VOCABULARY, None, None, 2, input_fn=lambda prompt: "cup", echo=quiet)
+    assert labels is None and len(records) == 5                 # one name only: no flight
+
+
+def test_two_spoken_targets_make_the_flight_a_tour():
+    flight, aircraft, recorder = voice_flight(["bottle", "cup"])
+    flight.ask_count = 2
+    assert "the 2 prints you name" in flight.checklist() and "Tour:" in flight.checklist()
+    assert flight.run(confirm=lambda text: True) == "arrived"
+    notes = [r["text"] for r in recorder.rows if r["event"] == "note"]
+    assert "target: bottle, then cup" in notes
+    done = [(r["label"], r["outcome"]) for r in recorder.rows if r["event"] == "tour" and r["kind"] == "target_done"]
+    assert done == [("bottle", "arrived"), ("cup", "arrived")]
+    assert abs(aircraft.world.y) < .1 and aircraft.target.label == "cup"       # ends in front of the cup print
