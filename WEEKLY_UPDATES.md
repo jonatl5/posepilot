@@ -8,8 +8,8 @@ Work that was only on the laptop until December 3 is now on GitHub, one branch p
 
 | Branch | Contents | Status |
 |---|---|---|
-| [`main`](https://github.com/jonatl5/posepilot/tree/main) | Website, documents and every flown version up to the December 3 free-height arrival. | Flown |
-| [`feat/two-target-tour`](https://github.com/jonatl5/posepilot/tree/feat/two-target-tour) | Two prints in one flight and close-in on the first print (December 3). | Flown, 1 of 3 reached both prints |
+| [`main`](https://github.com/jonatl5/posepilot/tree/main) | Website, documents, the final report and every flown version up to the December 10 demonstration: two spoken targets, two approaches, then tracking. | Flown |
+| [`feat/two-target-tour`](https://github.com/jonatl5/posepilot/tree/feat/two-target-tour) | Two prints in one flight and close-in on the first print (December 3). The tour is in main since December 10. | Flown, 1 of 3 reached both prints |
 | [`feat/fast-approach`](https://github.com/jonatl5/posepilot/tree/feat/fast-approach) | Faster far approach: one long forward step, quick looks, focus crop (December 3). | Simulated, not flown |
 | [`feat/object-approach`](https://github.com/jonatl5/posepilot/tree/feat/object-approach) | Approach to real objects instead of wall prints (December 3). | Simulated, not flown |
 | [`feat/control-v3-prototype`](https://github.com/jonatl5/posepilot/tree/feat/control-v3-prototype) | Control-v3 prototype for the three October 31 simulator findings (October 31). | Simulated; replaced by the step planner |
@@ -260,20 +260,32 @@ Work that was only on the laptop until December 3 is now on GitHub, one branch p
 
 **Code:** [`9bb0aa7`](https://github.com/jonatl5/posepilot/commit/9bb0aa7), [`feat/two-target-tour`](https://github.com/jonatl5/posepilot/tree/feat/two-target-tour), [`feat/fast-approach`](https://github.com/jonatl5/posepilot/tree/feat/fast-approach), [`feat/object-approach`](https://github.com/jonatl5/posepilot/tree/feat/object-approach)
 
-## Week 11 · Dec 7 – 13 · Rehearsal and final demo
+## Week 11 · Dec 7 – 13 · Tracking, the fine-tuned detector and the final demo
 
-**Status:** In progress  
+**Status:** Complete  
 **Plan:** Rehearse with the frozen configuration; final presentation and demonstration on December 10.
 
 **Done**
 
-- Started the final report: a first draft in the ACM two-column format.
-- Made the slides for the final presentation.
-- Wrapped up the drone so we can present and fly it today, December 10.
+- December 7–9: five flights with tracking after the arrival. The tracker was rebuilt around the measured rc response, holds the heading of the wall normal, and starts without the probe.
+- December 10: YOLO11s fine-tuned on the twelve A4 prints; one pass per frame replaces the two stock models.
+- Two spoken targets, two approaches and tracking joined in one flight; shorter looks and a height limit of its own for tracking after the first demonstration flights.
+- Final presentation slides; the final report rewritten as a technical report with the December 10 results; everything merged into main.
 
-**Next:** Finish the final report.
+**Results**
 
-**Code:** [`fdf9048`](https://github.com/jonatl5/posepilot/commit/fdf9048) (report draft), [`7878926`](https://github.com/jonatl5/posepilot/commit/7878926) (slides)
+- December 10: three of four demonstration flights completed the whole sequence without a command error; the fourth was stopped during the search.
+- Fine-tuned detector on frames kept out of training: 94% of the backpack prints, 94% of the bottle prints and 98% of the cup prints in one pass, against 14%, 70% and 93% for the two stock models.
+- From the end of the climb to tracking: 94 s, then 80 s with the shorter looks. With a limit of 220 cm the aircraft followed a raised print to a height reading of 224 cm. 223 tests pass.
+
+**Problems**
+
+- At the 190 cm limit of the approach the aircraft could not follow a raised print (December 7 and 10).
+- rc commands of 5 units or less barely move the aircraft; from a far start the survey ended without the cup print.
+
+**Next:** Submit the final report and Peer Review 2.
+
+**Code:** [`0be5c5d`](https://github.com/jonatl5/posepilot/commit/0be5c5d), [`5867796`](https://github.com/jonatl5/posepilot/commit/5867796), [`7878926`](https://github.com/jonatl5/posepilot/commit/7878926) (slides), [`04c1fa5`](https://github.com/jonatl5/posepilot/commit/04c1fa5) (report), [`bb318c1`](https://github.com/jonatl5/posepilot/commit/bb318c1) (report appendix)
 
 ## Week 12 · Dec 14 – 15 · Final report
 

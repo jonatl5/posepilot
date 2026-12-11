@@ -247,7 +247,7 @@ Change, in the planner (`objectpilot/stepwise.py`, this checkout only): with IMU
 
 ## Two targets, then tracking (December 10)
 
-The demonstration flight: two spoken targets, the approach to the first, the approach to the second, tracking of the second. Until December 10 the tour of two prints ([STEP_APPROACH.md](STEP_APPROACH.md), "Two prints in one flight") was in another checkout and had never been joined to tracking. The tour's commit is merged into this one, and `objectpilot.track_flight` accepts the tour's options (`--targets`, `--listen`, several `--class-name`, `--transit-m`, `--close-m`). **Simulated, not flown.**
+The demonstration flight: two spoken targets, the approach to the first, the approach to the second, tracking of the second. Until December 10 the tour of two prints ([STEP_APPROACH.md](STEP_APPROACH.md), "Two prints in one flight") was in another checkout and had never been joined to tracking. The tour's commit is merged into this one, and `objectpilot.track_flight` accepts the tour's options (`--targets`, `--listen`, several `--class-name`, `--transit-m`, `--close-m`). Simulated first, then flown four times on December 10 (below).
 
 - The first target is approached as in a tour flown alone: to 0.50 m, a pause of two looks, then the crossing along the wall.
 - The last target's planner gets the arrival of a tracking flight (0.80 m within 0.20 m, 10 cm sideways and in height), through `last_config` of `TourPlanner`.

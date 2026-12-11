@@ -1,6 +1,6 @@
 # Detector fine-tuned on the A4 prints
 
-Status, December 10, 2026: `models/yolo11s_prints.pt` is YOLO11s fine-tuned on the twelve A4 prints (four backpacks, four bottles, four cups). On frames it was not trained on it finds 94% of the backpack prints, 94% of the bottle prints and 98% of the cup prints in one pass at 640; the two stock models the flights have used together find 14%, 70% and 93%. **It has not been flown.** `models/` is not in git; the scripts are in [scripts/detector](../scripts/detector/README.md).
+Status, December 10, 2026: `models/yolo11s_prints.pt` is YOLO11s fine-tuned on the twelve A4 prints (four backpacks, four bottles, four cups). On frames it was not trained on it finds 94% of the backpack prints, 94% of the bottle prints and 98% of the cup prints in one pass at 640; the two stock models the flights have used together find 14%, 70% and 93%. It flew in the four demonstration flights of December 10 ([TRACKING.md](TRACKING.md), "Two targets, then tracking"); the numbers on this page are from saved frames. `models/` is not in git; the scripts are in [scripts/detector](../scripts/detector/README.md).
 
 ## Why
 
@@ -65,7 +65,7 @@ The frames with several prints are not trained on as they are, because their lab
 
 ## What is not known
 
-- **No flight.** Every number here is from saved frames.
+- Every number here is from saved frames. The flights of December 10 (`runs/demo-01` to `runs/demo-04`) used the model; their detections have not been counted against labels.
 - The labels of the real frames with several prints come from detector passes (stock and fine-tuned) and a test that the box sits on a white sheet. A print that no pass found is in no count. Sample sheets show such prints, so the true shares are lower than the table's. The same holds for both columns.
 - Real frames exist of some of the prints only: among the backpacks the yellow, green and navy ones, among the cups the yellow, red and blue ones, and two bottles. The white cup, the clear glass bottle and the rest were only ever seen pasted from the PDF. A white object on white paper is close to invisible in this camera.
 - Real bottle prints are few: 18 cut-outs, 196 targets in the table.
