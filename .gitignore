@@ -25,3 +25,6 @@ data/clips.csv
 data/**/*.mp4
 data/**/*.MP4
 data/**/*.mov
+
+# Voice recordings for the confusion matrix stay on the laptop (privacy)
+data/voice_clips/
