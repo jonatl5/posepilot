@@ -1,6 +1,6 @@
 # Weekly updates
 
-objectPilot, RoboMaster TT capstone, 2026. Weeks 1–2 were planning and research; the build ran from week 3. Updated December 3, 2026 (week 10). The same content is on the [project site](https://jonatl5.github.io/posepilot/weekly.html).
+objectPilot, RoboMaster TT capstone, 2026. Weeks 1–2 were planning and research; the build ran from week 3. Updated December 10, 2026 (week 11). The same content is on the [project site](https://jonatl5.github.io/posepilot/weekly.html).
 
 ## Where the code is
 
@@ -235,7 +235,7 @@ Work that was only on the laptop until December 3 is now on GitHub, one branch p
 
 ## Week 10 · Nov 30 – Dec 6 · Free-height arrival, two prints, three new directions
 
-**Status:** In progress  
+**Status:** Complete  
 **Plan:** Arrive with free height, then pick the demo configuration (feature freeze December 3).
 
 **Done**
@@ -262,10 +262,18 @@ Work that was only on the laptop until December 3 is now on GitHub, one branch p
 
 ## Week 11 · Dec 7 – 13 · Rehearsal and final demo
 
-**Status:** Planned  
+**Status:** In progress  
 **Plan:** Rehearse with the frozen configuration; final presentation and demonstration on December 10.
 
-**Next:** Final report.
+**Done**
+
+- Started the final report: a first draft in the ACM two-column format.
+- Made the slides for the final presentation.
+- Wrapped up the drone so we can present and fly it today, December 10.
+
+**Next:** Finish the final report.
+
+**Code:** [`fdf9048`](https://github.com/jonatl5/posepilot/commit/fdf9048) (report draft), [`7878926`](https://github.com/jonatl5/posepilot/commit/7878926) (slides)
 
 ## Week 12 · Dec 14 – 15 · Final report
 
