@@ -288,6 +288,47 @@ By what the commands were for, with their looks: steps toward the wall 21 s (7 c
 
 The two sweeps put the wall normal 11° apart (state yaw −30° at the backpack print, −19.5° at the cup print, 0.6 m along the same wall). Which one is right is not known from the log.
 
+Changed after this flight, on request without a simulation run; unit-tested, **not simulated and not flown**:
+
+- The earlier targets of a tour get the sideways and height tolerances of the last one (10 cm each). Their stand-off stays 0.50 m within 5 cm. Before the flight, with these two tolerances on every target, the test world went from 118 s to 99 s in the median from the climb to tracking, and 100 of 100 starts tracked.
+- The look after a command is shorter in a tracking flight (`LOOK_SETTLE_S` and the two constants after it in `objectpilot/track_flight.py`): 0.3 s to settle instead of 0.5 s; the look ends after three frames that agree on the target, at any target size when `--single-pass` is on, and goes on to six while they do not; three forward-ToF readings instead of six. Expected from the flight's numbers: about 0.4 s less for each of 36 commands. The hold that confirms an arrival is three looks as before, so it is shorter as well, about 0.5 s instead of 1 s.
+- The approach flown alone (`objectpilot.step_approach`) keeps its looks and tolerances.
+
+### The flights with these changes (`runs/demo-02`, `runs/demo-03`, December 10)
+
+`runs/demo-02` was stopped with Ctrl+C after 42 s: from that start the backpack print was 0.06 of the frame high and the survey ended without the cup print. `runs/demo-03` flew the whole sequence, outcome `tracked`.
+
+| | `demo-01` | `demo-03` |
+|---|---|---|
+| From the end of the climb to tracking | 94 s | 80 s |
+| Commands in that time | 36 | 37 |
+| Look after a command, median | 1.05 s | 0.55 s |
+| All looks after commands | 39 s | 24 s |
+| Looks that ended after three frames | none | 39 of 46 |
+
+The first print still took 22 commands, among them four height corrections and ten turns of the ToF sweep.
+
+**The print went up and the aircraft did not follow.** From 12.8 s of tracking the print was raised from 1.8 m to about 2.0 m (its box went from 0.31 to 0.09 of the frame height and was cut by the top edge; then 1.9 s without a box). The aircraft was at 190 to 195 cm by its height reading, which is the planner's height limit, and tracking had the same limit: the up/down command was 0 for those 4 s. At 20 s it happened again after the aircraft had followed the print down to 1.56 m: it climbed at its cap back to the limit and stopped there. A replay of the log with a limit of 220 cm wants the full climb (34 units) through those seconds.
+
+A second thing made the limit bind earlier in the last 5 s: the controller's own height was 9 cm above the reading (1.92 to 1.97 m against 181 to 190 cm). At the up/down cap the aircraft moved at 27 cm/s where the model has 20, the reading steps by 5 cm, and the floor rule (8 cm, 0.10 m/s) took the difference for a change of the floor seven times, with nothing on the floor.
+
+Changes, unit-tested and replayed on the logs, and flown once the same day (`runs/demo-04`, below):
+
+- `--track-max-height-cm` (150 to 250): how high the aircraft may climb after the target while tracking. Without it tracking keeps the approach's limit of 190 cm. The flight layer's own height limit rises with it (30 cm above). The ceiling and the lamps have to be 50 cm above the value; nothing on the aircraft senses them.
+- The floor rule is 15 cm and 0.15 m/s (`height_jump_m`, `height_slack_ms`). Replayed: no floor change in `demo-01`, `demo-03` and `track-06`, where nothing was on the floor, and ten over the real things of `track-05`.
+
+### The flight with the higher limit (`runs/demo-04`, December 10)
+
+Flown with `--track-max-height-cm 220`, the other options as in `runs/demo-03`. Outcome `tracked`, no error and no timeout.
+
+- The survey took 11 views and almost a full turn (20 s): the first view, 28° left of the start, showed the backpack print at the frame's edge (a weak sighting), and the search went on clockwise until view 11 showed both prints. 48 commands and 99 s from the end of the climb to tracking (`demo-03`: 37 and 80 s); the look after a command took 0.64 s in the median, and 43 of 57 looks ended after three frames.
+- The arrivals: forward ToF 0.52 m at the backpack print and 0.91 m at the cup print.
+- Tracking, 30 s: 580 of 585 ticks in `track`, the longest time without a new box 0.8 s. The print was moved about a metre to either side and up and down. The height reading went from 168 cm up to 224 cm and down to 145 cm: the aircraft climbed past 190 cm after the print, which it could not do in `demo-03`, and followed it down and up again.
+- One change of the floor was taken, 0.23 m at 12.2 s: the reading rose from 203 to 224 cm in a third of a second, 12 cm of it in one tick, and was back at 214 cm a tenth of a second later. After it the controller's own height stayed 0.2 m under the reading to the end. What was under the aircraft there is not known from the log.
+- The up/down command reversed 1.2 times a second above 5 units (`demo-03`: 0.4), the left/right command 0.4 times. The heading was 3.2° off the wall normal in the median and 22° at most.
+
+The rest of the log is not analysed.
+
 ## Simulation
 
 The test worlds are geometry with a response of assumed form (delay, first-order lag, dead band), not a flight model. The numbers are those of the December 3 flight: 1.1 cm/s forward and back, 0.5 cm/s up and down, 0.5°/s per unit, delay 0.25 s, lag 0.45 s, video delay 0.22 s, detector 0.06 s per frame. Assumed: 1 cm/s left and right (the December 7 probes read 1.2), dead band 2 units, 0.8 s without response after the first command that is not zero (the probe's first pulse turns 39% as far as its second; the flights: 0%, 61%, 25%), the wall normal handed over with an error of 2° (standard deviation), state at 10 Hz, 4% dropped detections, a sheet box in 8% of the frames, hover drift 1.5 cm/s, no detection of a box under 0.08 of the frame height.

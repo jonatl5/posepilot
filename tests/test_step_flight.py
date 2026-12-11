@@ -224,6 +224,13 @@ def test_far_model_looks_while_the_target_is_small_and_the_first_model_always_lo
     assert seen["detection"] == "full" and single.detector.calls == 3 and len(seen["frames"]) == 3
     single.detector.height = 0.
     assert single.observe(2)["detection"] == "full" and single.detector.calls == 5          # unseen: still one look a frame
+    # A quick look ends once three frames agree, at any target size with single_pass, and takes the
+    # ToF readings it was asked for; an unseen target gets every frame.
+    single.detector.height, single.wide = .30, False
+    quick = single.observe(6, quick=3, tof=3)
+    assert len(quick["frames"]) == 3 and len(quick["tof"]) == 3
+    single.detector.height = 0.
+    assert len(single.observe(6, quick=3, tof=3)["frames"]) == 6
 
 
 def test_focus_follows_the_target_in_one_crop_and_a_steady_look_ends_early():

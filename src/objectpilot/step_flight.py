@@ -139,6 +139,7 @@ class FlightPlan:
     sweep_limit_deg: int = 40
     frames: int = 6
     quick_frames: int = 0           # a look ends after this many frames once they agree on the target; 0: never
+    tof_readings: int = 0           # forward-ToF readings per look; 0: as many as frames
     fast_speed_cm_s: int = 0        # speed for forward steps of fast_min_cm or more; 0: one speed
     fast_min_cm: int = 60
     settle_s: float = .5
@@ -391,12 +392,13 @@ class FlightSession:
 
     def observe(self, tag):
         p = self.p
+        extra = dict(tof=p.tof_readings) if p.tof_readings else {}
         if p.quick_frames and tag == "takeoff":
             raw = self.a.observe(1)                # only the height is used before the climb
         elif p.quick_frames and tag != "ground":
-            raw = self.a.observe(p.frames, quick=p.quick_frames)
+            raw = self.a.observe(p.frames, quick=p.quick_frames, **extra)
         else:
-            raw = self.a.observe(p.frames)
+            raw = self.a.observe(p.frames, **extra)
         state = raw["state"]
         obs = summarize(raw["frames"], raw["tof"], self.p.label, yaw_deg=state.get("yaw"),
                         height_cm=height_cm(state))
@@ -696,9 +698,11 @@ class TelloAircraft:
     def state(self):
         return clean_state(dict(self.listener.latest), time.monotonic())
 
-    def observe(self, n, quick=0):
-        """n frames through the detector and n forward-ToF replies. quick: while the target is
-        small, stop after that many frames once they agree on it (objectpilot.vision.steady)."""
+    def observe(self, n, quick=0, tof=0):
+        """n frames through the detector and n forward-ToF replies (tof of them, if given). quick:
+        while the target is small, stop after that many frames once they agree on it
+        (objectpilot.vision.steady); with single_pass at every size, since no look there is slower
+        than another."""
         frames, images = [], []
         label, crop, followed = self.detector.label, None, False
         near = []                   # per full frame: did the first model itself find the target
@@ -738,10 +742,11 @@ class TelloAircraft:
             frames.append([(d.label, d.cx, d.cy, d.width, d.height, d.confidence) for d in detections])
             images.append(sample.image)
             deadline = time.monotonic()+3.
-            if quick and self.wide and len(frames) >= quick and steady(frames[-quick:], label):
+            if (quick and (self.wide or getattr(self, "single", False)) and len(frames) >= quick
+                    and steady(frames[-quick:], label)):
                 break
-        tof, answered = [], 0
-        for _ in range(n):
+        readings, tof, answered = tof or n, [], 0
+        for _ in range(readings):
             try:
                 reply, start, _ = self.link.request("EXT tof?", .5)
             except (TimeoutError, RuntimeError, OSError):
@@ -829,7 +834,7 @@ class SimAircraft:
     def wait(self, seconds):
         self.world.time += seconds
 
-    def observe(self, n, quick=0):
+    def observe(self, n, quick=0, tof=0):
         w = self.world
         frames, replies = w.observe()
         state = dict(yaw=w.imu_yaw(), tof=round(w.z*100) if w.z > .1 else 10., h=round(w.z*100),

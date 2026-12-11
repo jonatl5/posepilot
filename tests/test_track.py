@@ -555,6 +555,14 @@ def test_a_tour_of_two_prints_ends_in_tracking_of_the_second(tmp_path):
     assert flight.planner.inner.c.label == second and flight.planner.inner.c.stand_off_m == pytest.approx(.80)
     assert flight.planner._planner(first).c.stand_off_m == pytest.approx(.50)
     assert flight.planner._planner(first).c.arrival_range_m == pytest.approx(.05)
+    # ... with the sideways and height tolerances of a tracking flight.
+    assert flight.planner._planner(first).c.lateral_tol_m == pytest.approx(.10)
+    assert flight.planner._planner(first).c.level_tol_m == pytest.approx(.10)
+    # The looks of a tracking flight are short; the approach flown alone keeps its own.
+    assert (flight.p.settle_s, flight.p.quick_frames, flight.p.tof_readings) == (.3, 3, 3)
+    alone = ApproachFlight(SimTrackAircraft(61000, approach_plan(), pose=(-1.5, 0., 0.)), approach_plan(),
+                           MemoryRecorder(), echo=quiet)
+    assert (alone.p.settle_s, alone.p.quick_frames, alone.p.tof_readings) == (.5, 0, 0)
     assert "AT THE LAST TARGET" in flight.checklist() and "The last approach ends 0.60 to 1.00 m" in flight.checklist()
     # One spoken target makes it the flight to one print again, ending at the tracking distance.
     plan = approach_plan()
@@ -586,6 +594,45 @@ def test_the_last_print_is_not_tracked_when_the_tour_does_not_reach_it():
     finally:
         module.ApproachFlight.mission = original
     assert len(tracked) == 2
+
+
+def test_tracking_may_climb_higher_than_the_approach_when_it_is_told_so(tmp_path):
+    plan = approach_plan()
+    aircraft = SimTrackAircraft(61000, plan, pose=(-1.5, 0., 0.))
+    usual = TrackFlight(aircraft, plan, MemoryRecorder(aircraft.clock), clock=aircraft.clock, echo=quiet)
+    higher = TrackFlight(aircraft, plan, MemoryRecorder(aircraft.clock), clock=aircraft.clock, echo=quiet,
+                         track_max_height_cm=220.)
+    assert usual.track_config.max_height_m == pytest.approx(usual.config.max_height_cm/100)
+    assert higher.track_config.max_height_m == pytest.approx(2.2) and higher.config.max_height_cm == usual.config.max_height_cm
+    assert "up to 220 cm: ceiling and lamps above 270 cm" in higher.checklist()
+    # The controller: at 1.95 m with the target high in the image it climbs only under the higher limit.
+    for limit, climbs in ((1.9, False), (2.2, True)):
+        config = TrackConfig(max_height_m=limit, hold_framing=False)
+        c = TrackController(config, 0., 0., 1.95)
+        for k in range(40):
+            t = k*.05
+            c.detect(t+config.latency_s, [box_at(config, config.distance_m, below=.1)])
+            rc, _ = c.step(t+config.latency_s, 0., 1.95, None, None)
+        assert (rc[2] > 10) == climbs, (limit, rc)
+    # The flight layer's own height limit follows while tracking.
+    row, flight, _ = simulate_episode(60000, approach_plan(), motion_name="still", log_dir=tmp_path/"a")
+    assert row["outcome"] == "tracked" and flight.p.max_height_cm >= 100*flight.track_config.max_height_m+30
+
+
+def test_a_fast_climb_at_the_cap_is_not_taken_for_a_change_of_the_floor():
+    # December 10: at the up/down cap the aircraft moved at 27 cm/s where the model has 20, and the
+    # reading steps by 5 cm. The height has to follow the reading without a floor change.
+    config = TrackConfig(hold_framing=False, max_height_m=3.)
+    c, height, speed = TrackController(config, 0., 0., 1.5), 1.5, 0.
+    for k in range(60):
+        t = k*.05
+        acting = c._acting(t+config.latency_s-.25)[2]
+        speed += (acting*.0079-speed)*min(1., .05/.45)                # 27 cm/s at 34 units
+        height += speed*.05
+        reading = round((height+(.025 if k % 4 < 2 else -.025))*100)/100
+        c.detect(t+config.latency_s, [box_at(config, config.distance_m, below=.05)])
+        rc, info = c.step(t+config.latency_s, 0., reading, config.distance_m, .05)
+    assert height > 1.75 and c.floor_jumps == 0 and info["own_z"] == pytest.approx(height, abs=.06), (height, info, c.floor_jumps)
 
 
 def test_wrong_rc_sign_ends_the_flight_before_tracking():

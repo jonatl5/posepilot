@@ -126,8 +126,12 @@ class TrackConfig:
     max_height_m: float = 1.90
     leash_m: float = 1.5            # modelled travel from the tracking start; beyond it only moves back toward it
     # The state height is the distance to what is under the aircraft (December 7: 171 to 88 cm over something on the floor).
-    height_slack_ms: float = .10    # the reading may run away from the modelled climb at this speed and is followed;
-    height_jump_m: float = .08      # once it is this far off, the floor changed: the height goes on from the model
+    # December 10 (runs/demo-03, nothing on the floor): at the up/down cap the aircraft moved at 27 cm/s where
+    # the model has 20, and the reading itself steps by 5 cm; 8 cm and 0.10 m/s took that for the floor seven
+    # times and left the height 9 cm above the reading. With these two values: none in that flight, in
+    # runs/demo-01 and in runs/track-06, and still ten over the real things of runs/track-05 (20 to 60 cm).
+    height_slack_ms: float = .15    # the reading may run away from the modelled climb at this speed and is followed;
+    height_jump_m: float = .15      # once it is this far off, the floor changed: the height goes on from the model
     tof_fresh_s: float = .6
 
 

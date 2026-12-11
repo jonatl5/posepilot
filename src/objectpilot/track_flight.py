@@ -83,6 +83,15 @@ APPROACH_STAND_OFF_MAX_M = .85
 APPROACH_RANGE_TOL_M = .20
 # and this far off the arrival height. The tracker holds the framing it starts with.
 APPROACH_LEVEL_TOL_M = .10
+# The look after every command of the approach. On December 10 (runs/demo-01) the 36 commands from
+# the climb to tracking took 48 s and the looks after them 39 s: 0.5 s to settle, then six frames
+# and six forward-ToF readings, 1.05 s in the median; deciding took 0.02 s. A tracking flight
+# settles for less, ends a look after three frames that agree on the target (same place, same
+# size, confidence 0.45 or more: a view that still moves does not pass, and the look goes on to
+# six) and takes three ToF readings.
+LOOK_SETTLE_S = .3
+LOOK_QUICK_FRAMES = 3
+LOOK_TOF_READINGS = 3
 # The response of this aircraft to rc, used by `fly` without `--probe`: the median of its three
 # probes, m/s per unit.
 #                 forward/back   left/right   up/down    yaw (deg/s)
@@ -280,16 +289,24 @@ class TrackFlight(ApproachFlight):
     approached as in a tour flown alone, the last one to the tracking distance."""
 
     def __init__(self, aircraft, plan, recorder, config=None, clock=time.monotonic, echo=print, choose_target=None,
-                 track=None, track_seconds=TRACK_SECONDS, probe=False, **tour):
+                 track=None, track_seconds=TRACK_SECONDS, probe=False, track_max_height_cm=None, **tour):
+        """track_max_height_cm: how high the aircraft may climb while tracking (None: the planner's
+        limit, 190 cm). The approach keeps the planner's."""
         self.track_distance_m, self.alone = (track or TrackConfig()).distance_m, None
         super().__init__(aircraft, plan, recorder, config, clock, echo, choose_target, **tour)
+        self.p = replace(self.p, settle_s=min(self.p.settle_s, LOOK_SETTLE_S),
+                         quick_frames=self.p.quick_frames or LOOK_QUICK_FRAMES,
+                         tof_readings=self.p.tof_readings or LOOK_TOF_READINGS)
         if not self.targets:                            # a tour was set up by use_targets already
             self.alone = self.config
             self.config = self.arrival = tracking_arrival(self.alone, self.track_distance_m)
             self.planner = StepPlanner(self.config)
         c, track = self.arrival, track or TrackConfig()
+        # December 10 (runs/demo-03): the print was raised to 2.0 m while the aircraft hovered at the
+        # planner's 1.90 m; the up/down command was zero for 4 s and the print left the top of the frame.
+        ceiling = c.max_height_cm if track_max_height_cm is None else track_max_height_cm
         self.track_config = replace(track, hfov_deg=c.hfov_deg, vfov_deg=c.vfov_deg, tilt_deg=c.tilt_deg,
-                                    min_height_m=c.min_height_cm/100, max_height_m=c.max_height_cm/100)
+                                    min_height_m=c.min_height_cm/100, max_height_m=ceiling/100)
         self.track_seconds, self.probe, self.controller = track_seconds, probe, None
 
     def use_targets(self, labels):
@@ -297,7 +314,11 @@ class TrackFlight(ApproachFlight):
         if self.alone is None:
             self.alone = self.config                    # the approach settings as flown without tracking
         self.targets = labels if len(labels) > 1 else None
-        first = replace(self.alone, label=labels[0])
+        # The earlier targets keep their stand-off and its tolerance, and get the sideways and height
+        # tolerances of the last one: on December 10 the first print's 4 cm cost two pairs of strafes
+        # (12 s) and a pair `down 20`, `up 25` for 5 cm of height.
+        first = replace(self.alone, label=labels[0], lateral_tol_m=max(self.alone.lateral_tol_m, APPROACH_LATERAL_TOL_M),
+                        level_tol_m=max(self.alone.level_tol_m, APPROACH_LEVEL_TOL_M))
         self.arrival = tracking_arrival(replace(self.alone, label=labels[-1]), self.track_distance_m)
         if self.targets:
             self.config = first
@@ -319,6 +340,7 @@ AFTER THE ARRIVAL{' AT THE LAST TARGET' if self.targets or self.ask_count > 1 el
   [ ] {'It slides sideways with the target: ' if t.follow == 'strafe' else 'It turns toward the target and moves only forward and back: '}{t.leash_m:.1f} m clear on every side of the print, nothing sensed sideways
   [ ] Hold the print away from your body and face; the aircraft keeps {t.distance_m:.2f} m and backs away inside {t.stop_m:.2f} m
   [ ] Nothing on the floor where it can go: the height it reads is the distance to what is under it
+  [ ] While tracking it climbs after the target up to {100*t.max_height_m:.0f} cm: ceiling and lamps above {100*t.max_height_m+50:.0f} cm
   [ ] If this program or the Wi-Fi dies, the aircraft flies its last command for up to 15 s (about {reach:.0f} m): room clear
   [ ] Battery 70% or more: approach, probe and tracking together take 2 to 4 minutes, and the flight lands at {self.p.min_battery}%
 """
@@ -364,7 +386,9 @@ AFTER THE ARRIVAL{' AT THE LAST TARGET' if self.targets or self.ask_count > 1 el
         self.note(f"tracking setup: size_k {t.size_k}, distance {t.distance_m} m, follow {t.follow}, ToF {self.last['tof_m']}, "
                   f"wall normal at yaw {normal} (yaw now {self.last.get('yaw')})")
         # The approach keeps its own time limit; tracking gets its probe, its seconds and a margin on top.
-        self.p = replace(self.p, max_seconds=self.clock()-self.started+self.track_seconds+45.)
+        # The flight layer lands 30 cm above the planner's height limit; while tracking, above tracking's.
+        self.p = replace(self.p, max_seconds=self.clock()-self.started+self.track_seconds+45.,
+                         max_height_cm=max(self.p.max_height_cm, 100*t.max_height_m+30.))
         self.a.track_start()
         try:
             return self._track(t, normal)
@@ -650,6 +674,9 @@ def track_options(parser):
                         help="age of a video frame when it reaches the detector, seconds (December 3 flight: 0.20-0.25)")
     parser.add_argument("--track-feed-forward", type=float, default=TrackConfig().feed_forward,
                         help="share of the target velocity added to the command (0-1)")
+    parser.add_argument("--track-max-height-cm", type=float, default=None,
+                        help="how high the aircraft may climb after the target while tracking (150-250; default: the "
+                             "approach's --max-height-cm, 190). The ceiling and lamps must be 50 cm above it")
     parser.add_argument("--probe", action="store_true",
                         help="measure the rc response before tracking (26 s of small test moves, target still) "
                              "instead of using the response of this aircraft's three probes")
@@ -661,6 +688,8 @@ def track_config(a, error):
             and 0 <= a.track_latency <= .6 and 0 <= a.track_feed_forward <= 1):
         error("need 0.7 <= track-m <= 1.1, 10 <= track-seconds <= 120, 0.5 <= track-speed <= 1.3, "
               "0 <= track-latency <= 0.6 and 0 <= track-feed-forward <= 1")
+    if a.track_max_height_cm is not None and not 150 <= a.track_max_height_cm <= 250:
+        error("need 150 <= track-max-height-cm <= 250")
     base = TrackConfig()
     scale = lambda v: int(min(RC_LIMIT, round(v*a.track_speed)))
     return replace(base, distance_m=a.track_m, follow=a.track_follow, latency_s=a.track_latency,
@@ -680,7 +709,8 @@ def fly(argv, a, parser):
     made = {}
 
     def flight(*args, **kwargs):
-        made["flight"] = TrackFlight(*args, track=config, track_seconds=a.track_seconds, probe=a.probe, **kwargs)
+        made["flight"] = TrackFlight(*args, track=config, track_seconds=a.track_seconds, probe=a.probe,
+                                     track_max_height_cm=a.track_max_height_cm, **kwargs)
         return made["flight"]
     original = step_approach.ApproachFlight, step_approach.TelloAircraft
     step_approach.ApproachFlight, step_approach.TelloAircraft = flight, TrackAircraft
