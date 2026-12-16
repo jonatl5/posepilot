@@ -24,6 +24,9 @@ int xTaskCreateUniversal(void (*task)(void *), const char *name, uint32_t stack,
 class HardwareSerial {
  public:
   void begin(unsigned long baud, uint32_t config = SERIAL_8N1, int rx = -1, int tx = -1);
+  void setTimeout(unsigned long timeout);
+  size_t readBytesUntil(char terminator, char *buffer, size_t length);
+  size_t println(const char *text);
   int available();
   int read();
   size_t print(const char *text);

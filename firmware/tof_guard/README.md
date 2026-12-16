@@ -208,6 +208,41 @@ For a new build, check command routing, bus errors and sensor noise under the te
 Check UART replies on the laptop socket, particularly late acknowledgements. The software
 boots disarmed and the laptop's own range limits remain in force.
 
+### Capture and analysis
+
+From the repository root with the project and its hardware extras installed, use a fresh
+output path for each log. The throughput tool subtracts ESP32 timestamps and sample
+counters, including wraparound. Network jitter can change the length of the window.
+The approach tool arms only for each motor-off trial. Move the target from 1.20 m at
+an independently measured speed and allow enough time to observe retrips.
+
+```sh
+python -m firmware.tof_guard.hardware_test.range_throughput --seconds 2 --out sensor.jsonl
+python -m firmware.tof_guard.hardware_test.brake_response --motors-off --speed 0.20 --seconds 8 --trials 100 --out approach20.jsonl
+```
+
+For Table 5c use the **separate USB-only sketch** in `hardware_test/guard_hil/` on a bench
+ESP32. Add the absolute path to `objectpilot_guard/` to the compiler include path, e.g.
+`-I/path/to/objectpilot_guard`. The sketch uses the same guard and range filter with no
+flight UART. It preloads each profile and schedules it on the board with a 2 ms loop delay.
+The input CSV must contain `t_ms,mm` starting at 0 ms with increasing timestamps at the
+intended input cadence (up to 4,096 rows, 120 s). Use 8190 for a missing target. The tool
+requires an explicit input source, saves its hash and varies the obstacle onset using
+`--seed`. A hardware run requires the actual board and an input file.
+
+```sh
+python -m firmware.tof_guard.hardware_test.hil_profiles --port COM5 --input profile01.csv --source recorded --profile 01 --out hil01.jsonl
+python -m firmware.tof_guard.analysis.summarize_guard_results approach20.jsonl hil01.jsonl
+```
+
+Repeat with each speed and profile, passing all approach and HIL logs to the summarizer.
+The separate sensor throughput log stands alone. For each approach the analysis integrates
+the delay and exponential velocity decay analytically as `first_mm/1000 - speed_m_s * (0.25 + 0.45)`.
+Compute medians from raw trials. Rounded table entries can differ by a millimetre from
+this calculation on published medians. The scripts never substitute published numbers.
+The HIL rate uses the intervals between the first and last inputs. Inspect maximum scheduling
+lateness, sensor faults, early trips, misses, and repeat requests alongside decision time.
+
 ## Licences
 
 `op_vl53l0x.h` reproduces ST's register sequence and tuning table as published in
