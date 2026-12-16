@@ -3,6 +3,7 @@ import socket
 import threading
 import time
 from .core import CustomRangeParser, RangeSample, parse_ext_tof
+from .onboard_guard import is_guard_command
 
 
 class GroundLink:
@@ -29,8 +30,9 @@ class GroundLink:
         self.streaming = False
 
     def permitted(self, command):
-        """Whether this link may send `command`. GroundLink: ground-only allowlist."""
-        return command in self.ALLOWED
+        """Whether this link may send `command`. GroundLink: ground-only allowlist, and the
+        commands of the controller's range guard, which can brake but not move the aircraft."""
+        return command in self.ALLOWED or is_guard_command(command)
 
     def request(self, command, timeout=.5):
         if not self.permitted(command):
@@ -69,7 +71,8 @@ class GroundLink:
                 if lower.startswith("error"):
                     raise RuntimeError(reply)
                 prefix = ("oprange " if command == "EXT oprange?" else
-                          "tof " if command == "EXT tof?" else None)
+                          "tof " if command == "EXT tof?" else
+                          ("opg ", "opd ") if is_guard_command(command) else None)
                 if (prefix and reply.startswith(prefix)) or (prefix is None and
                         (reply == "ok" or command in self.READ_ONLY)):
                     return reply, start, time.monotonic()

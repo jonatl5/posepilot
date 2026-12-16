@@ -35,6 +35,7 @@ import numpy as np
 
 from .core import parse_ext_tof
 from .ground_link import GroundLink
+from .onboard_guard import is_guard_command
 from .stepwise import check_command, fit_wall_normal, summarize
 from .vision import detect_crop, detect_tiled, focus_crop, steady
 
@@ -67,7 +68,7 @@ BOX_SHIFT = {"left": (0, 1), "right": (0, -1), "cw": (0, -1), "ccw": (0, 1), "up
 
 def permitted_flight(command):
     """Allowlist for flight: SDK setup and queries, takeoff/land/stop, speed, bounded steps."""
-    if command in GroundLink.ALLOWED or command in FLIGHT_ONLY:
+    if command in GroundLink.ALLOWED or command in FLIGHT_ONLY or is_guard_command(command):
         return True
     parts = command.split()
     if len(parts) == 2 and parts[0] == "speed" and parts[1].isdigit():

@@ -1,5 +1,10 @@
 # ESP32 range firmware preparation
 
+> **Superseded on 2026-12-14 by [`tof_guard/`](tof_guard/README.md)**: a complete sketch with our own
+> VL53L0X driver, a guard that brakes on the controller, and a status display. The notes below describe
+> the first, smaller extension (`range_snapshot.h`, patched into the stock sketch), kept for reference.
+> Neither has been flashed.
+
 The TT expansion controller is programmable; the aircraft flight controller is not replaced. Laptop detection and PPO remain on the ground computer. The factory `EXT tof?` path should be measured first. The expansion-kit maximum of 1.2 m is specified for an indoor white wall, not guaranteed for every printed surface.
 
 ## Built-in sensor integration
