@@ -2,9 +2,8 @@
 
 With that firmware the expansion controller reads the forward range sensor about 45 times a
 second and, when armed, requests braking locally. The laptop can then query status.
-This module supplies command strings, reply parsers,
-the bookkeeping across polls, the mapping from the planner's phase to the LED display, and a
-bench tool that exercises all of it with the aircraft on the table.
+This module supplies command strings, reply parsers, bookkeeping across polls, the mapping
+from planner phases to the LED display and a motor-off bench tool.
 
 The planner uses the standard "EXT tof?" interface. The guard provides the same reply and
 additional telemetry through "EXT DIY". See firmware/tof_guard/README.md for the report's
