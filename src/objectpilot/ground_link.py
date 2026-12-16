@@ -3,6 +3,7 @@ import socket
 import threading
 import time
 from .core import CustomRangeParser, RangeSample, parse_ext_tof
+from .onboard_guard import is_guard_command, matches_guard_reply
 
 
 class GroundLink:
@@ -29,8 +30,9 @@ class GroundLink:
         self.streaming = False
 
     def permitted(self, command):
-        """Whether this link may send `command`. GroundLink: ground-only allowlist."""
-        return command in self.ALLOWED
+        """Whether this link may send `command`. GroundLink: ground-only allowlist, and the
+        commands of the controller's range guard, which can brake but not move the aircraft."""
+        return command in self.ALLOWED or is_guard_command(command)
 
     def request(self, command, timeout=.5):
         if not self.permitted(command):
@@ -68,10 +70,15 @@ class GroundLink:
                     raise RuntimeError(reply)
                 if lower.startswith("error"):
                     raise RuntimeError(reply)
-                prefix = ("oprange " if command == "EXT oprange?" else
-                          "tof " if command == "EXT tof?" else None)
-                if (prefix and reply.startswith(prefix)) or (prefix is None and
-                        (reply == "ok" or command in self.READ_ONLY)):
+                if is_guard_command(command):
+                    matched = matches_guard_reply(command, reply)
+                elif command in ("EXT oprange?", "EXT tof?"):
+                    matched = reply.startswith("oprange " if command == "EXT oprange?" else "tof ")
+                elif reply.startswith(("opg ", "opd ", "opt ")):
+                    matched = False
+                else:
+                    matched = reply == "ok" or command in self.READ_ONLY
+                if matched:
                     return reply, start, time.monotonic()
                 self.last_unmatched.append(reply)
             raise TimeoutError(f"No matching reply to {command}")

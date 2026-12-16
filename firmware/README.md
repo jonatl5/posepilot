@@ -1,8 +1,16 @@
-# ESP32 range firmware preparation
+# ESP32 onboard ranging and braking
 
-The TT expansion controller is programmable; the aircraft flight controller is not replaced. Laptop detection and PPO remain on the ground computer. The factory `EXT tof?` path should be measured first. The expansion-kit maximum of 1.2 m is specified for an indoor white wall, not guaranteed for every printed surface.
+The [onboard guard](tof_guard/README.md) runs on the TT's ESP32 expansion controller. It reads the
+VL53L0X, drives the status display and can request braking over the internal UART. The aircraft
+flight controller and the laptop's vision and planning software remain separate. The
+[final report](../report/objectPilot_report_v3.pdf) describes the ESP32 measurements, the flight
+logs and the hardware-in-the-loop tests in Sections 3.6 and 4.2.
 
-## Built-in sensor integration
+The standard `EXT tof?` query works with both the guard and the reference sketch. The expansion-kit maximum of 1.2 m is specified for an indoor white wall, not guaranteed for every printed surface.
+
+## Earlier snapshot extension for the reference sketch
+
+The following notes apply only to the separate `range_snapshot.h` prototype.
 
 Reviewed upstream: [RoboMaster/RMTT_Libs](https://github.com/RoboMaster/RMTT_Libs), commit `b8ece60ec31eeca3350209a2559f549864e91dce`. The stock default example uses `Wire.begin(27, 26)` and `Serial1.begin(1000000, SERIAL_8N1, 23, 18)`. These are board-specific facts from that sketch, not generic ESP32 pin defaults. Its 200 ms sensor timing budget means polling at 10 Hz does not guarantee 10 fresh readings/sec.
 
@@ -14,7 +22,7 @@ git -C artifacts/references/RMTT_Libs checkout b8ece60ec31eeca3350209a2559f54986
 python firmware/prepare_firmware.py --upstream artifacts/references/RMTT_Libs --out artifacts/firmware/objectpilot_default
 ```
 
-The generated sketch retains upstream license obligations. Install DJI's TT board package and RMTT_Libs per the official instructions, compile for the actual board, and retain a factory restore method before flashing. No firmware has been flashed or compiled for a TT in this task. The local environment does not have the TT Arduino board toolchain.
+The generated sketch retains upstream license obligations. Install DJI's TT board package and RMTT_Libs per the official instructions, compile for the actual board, and retain a factory restore method before flashing.
 
 The **application-defined** query `EXT oprange?` is intended to route to the new callback. It is not an official SDK command and must be verified end-to-end on hardware. Reply contract:
 
