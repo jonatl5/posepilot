@@ -1,6 +1,6 @@
 # Weekly updates
 
-objectPilot, RoboMaster TT capstone, 2026. Weeks 1–2 were planning and research; the build ran from week 3. Updated December 10, 2026 (week 11). The same content is on the [project site](https://jonatl5.github.io/posepilot/weekly.html).
+objectPilot, RoboMaster TT capstone, 2026. Weeks 1–2 were planning and research; the build ran from week 3. Final update December 15, 2026 (week 12). The same content is on the [project site](https://jonatl5.github.io/posepilot/weekly.html).
 
 ## Where the code is
 
@@ -287,7 +287,32 @@ Work that was only on the laptop until December 3 is now on GitHub, one branch p
 
 **Code:** [`0be5c5d`](https://github.com/jonatl5/posepilot/commit/0be5c5d), [`5867796`](https://github.com/jonatl5/posepilot/commit/5867796), [`7878926`](https://github.com/jonatl5/posepilot/commit/7878926) (slides), [`04c1fa5`](https://github.com/jonatl5/posepilot/commit/04c1fa5) (report), [`bb318c1`](https://github.com/jonatl5/posepilot/commit/bb318c1) (report appendix)
 
-## Week 12 · Dec 14 – 15 · Final report
+## Week 12 · Dec 14 – 15 · Final presentation, final report and wrap-up
 
-**Status:** Planned  
-**Plan:** Final report and Peer Review 2, due December 15 at noon Pacific.
+**Status:** Complete  
+**Plan:** Answer the demo feedback in the final report, submit it with Peer Review 2 by December 15 at noon Pacific, and close out the project.
+
+**Done**
+
+- December 10: gave the final presentation (`presentation/Final.pptx`) and the live demonstration: four launches of the full sequence, “bag cup” spoken before each.
+- Revised the final report after the staff feedback on the demo. Free target height was dropped as a distinction and replaced by recovering an out-of-view second target. New sections cover the voice pipeline and its evaluation, the tracking algorithm in detail, the range sensor subsystem, real objects, colours and several cups, a verification table for every subsystem, and the division of work.
+- Wrote ESP32 firmware for the expansion controller: a non-blocking VL53L0X driver at about 45 readings a second and an onboard guard that requests braking over UART without the laptop. Tested it on the board and with recorded flight inputs.
+- Ran live voice trials (four speakers at 0.5, 1 and 2 m) and benchmarks on public speech recordings, with confusion matrices; added tools to record and score voice clips and a detector confusion matrix.
+- Final website update: the home page now presents the finished system and its results from the final report.
+
+**Results**
+
+- Final report submitted: 21 pages, 31 flights, 239/239 Python and 24/24 ESP32 tests passing.
+- Voice: 79 of 96 live trials correct (single words 34/36, ordered pairs 40/48); 569 of 590 public single-word clips (96.4%).
+- Range sensor: 4,257 of 4,272 queries answered within 0.5 s over 31 flights; the ESP32 guard braked in 300 of 300 obstacle trials and none of 300 wall-only trials, median 32 ms.
+- Tracking, over eight flights: two or more channels active in 61% of control ticks, all four in 11%; median sideways error 3.7 cm with the print still.
+
+**Problems**
+
+- The ESP32 guard has only been tested on the board; the drone's travel after a brake request has not been measured in flight.
+- The print-tuned detector finds real cups in only 5.3% of phone-video frames (stock model 89.6%), so real objects would need the stock model or new data.
+- Only 5 of 12 spoken distractor words were rejected; the selected names are shown before takeoff to catch this.
+
+**Next:** The project is complete. Future work: fly the brake guard, test prints that never share a view, real objects on tables, and voice with more speakers and noise.
+
+**Code:** [`af5beca`](https://github.com/jonatl5/posepilot/commit/af5beca) (voice evaluation), [`40bec52`](https://github.com/jonatl5/posepilot/commit/40bec52) (ESP32 range guard), [`0dfe3a9`](https://github.com/jonatl5/posepilot/commit/0dfe3a9) (final report), [`7878926`](https://github.com/jonatl5/posepilot/commit/7878926) (presentation)
