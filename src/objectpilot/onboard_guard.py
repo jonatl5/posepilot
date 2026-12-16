@@ -1,14 +1,13 @@
 """Laptop side of the controller's range guard (firmware/tof_guard).
 
 With that firmware the expansion controller reads the forward range sensor about 45 times a
-second and brakes the aircraft itself when the wall comes too close; the laptop is told, not
-asked. This module is what the laptop needs for it: the command strings, the reply parsers,
+second and, when armed, requests braking locally. The laptop can then query status. This module is what the laptop needs for it: the command strings, the reply parsers,
 the bookkeeping across polls, the mapping from the planner's phase to the LED display, and a
 bench tool that exercises all of it with the aircraft on the table.
 
-The firmware has not been flashed to the aircraft and no flight has used this module: the
-flights of record read the stock "EXT tof?". The flight loops are not switched over here; see
-firmware/tof_guard/README.md for the order of the bench checks that come first.
+The planner uses the standard "EXT tof?" interface. The guard provides the same reply and
+additional telemetry through "EXT DIY". See firmware/tof_guard/README.md for the report's
+board tests and the scope of the flight measurements.
 
     python -m objectpilot.onboard_guard words                  # the display codes
     python -m objectpilot.onboard_guard bench --seconds 30      # ground only: status at 10 Hz

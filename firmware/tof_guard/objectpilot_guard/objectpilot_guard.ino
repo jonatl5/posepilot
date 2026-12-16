@@ -5,9 +5,9 @@
 //   1. reads the forward VL53L0X with our own driver at a 20 ms timing budget,
 //      about 45 readings a second instead of the stock 5;
 //   2. brakes the aircraft itself ("rc 0 0 0 0", then "stop", over the UART to the
-//      flight controller) when the range, predicted 0.3 s ahead, falls below the
-//      stop distance, when the sensor stops answering, or when the laptop goes
-//      silent; the laptop is told in the next status reply, it is not asked;
+//      flight controller) when the range, predicted 0.70 s ahead, falls below the
+//      0.30 m threshold twice, on sensor failure or, only if the optional
+//      watchdog is enabled, on laptop silence. The guard boots disarmed.
 //   3. shows the battery, the planner's state, the range and the guard's state on
 //      the 8 x 8 LED matrix, and the guard's state on the top LED.
 //
@@ -16,8 +16,8 @@
 //
 // Build: Arduino IDE with DJI's "RMTT" board package and the RMTT_Libs library
 // (matrix, top LED and command shell are used from it; RMTT_TOF is not).
-// Status: compiled on a PC against a register model of the sensor (host_test/).
-// It has NOT been compiled for the board, flashed or flown. See ../README.md.
+// See ../README.md for the report's board measurements, flight observations,
+// hardware-in-the-loop results and separate host regression suite.
 #include <Arduino.h>
 #include <Wire.h>
 #include <RMTT_Libs.h>

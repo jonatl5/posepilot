@@ -82,7 +82,7 @@ struct Rig {
   bool brake_stops_aircraft;
   uint32_t delay_ms, lag_ms;
   uint32_t first_brake_ms;
-  FILE *log;                         // one line per reading, for the report's figure
+  FILE *log;                         // one line per scripted host reading
 
   Rig() : sensor(&dev, &dev), last_host_ms(0), ranging_since(0), brake_stops_aircraft(false),
           delay_ms(250), lag_ms(450), first_brake_ms(0), log(NULL) {
@@ -347,7 +347,7 @@ TEST(guard_brakes_before_the_stop_distance_when_closing) {
   CHECK(rig.brakes.size() <= 8);                       // repeated only while still closing
   CHECK(rig.scene.speed_mm_s < 5);
   CHECK_NEAR(rig.scene.range_mm, 300, 45);             // stopped at the stop distance
-  printf("    closing 0.30 m/s: brake at %.0f mm true range, %u brake command(s), "
+  printf("    host model, closing 0.30 m/s: brake at %.0f mm model range, %u brake command(s), "
          "stopped at %.0f mm\n", rig.brake_range.empty() ? -1. : rig.brake_range[0],
          (unsigned)rig.brakes.size(), rig.scene.range_mm);
 }
@@ -683,21 +683,21 @@ TEST(protocol_replies) {
   CHECK(!op::parse_battery_reply(2, high, &pct));
 }
 
-// Data for the report's figure: the simulated approach reading by reading, and
-// the display frames for a few situations as the firmware composes them.
-static void write_report_data() {
+// Host-only illustration of the approach and display. These scripted samples
+// are independent of the board measurements summarized in Tables 5b and 5c.
+static void write_host_examples() {
   Rig rig;
   rig.scene.range_mm = 900; rig.scene.speed_mm_s = 300; rig.scene.noise_mm = 6;
   rig.boot();
   rig.guard.arm(op::GuardConfig(), rig.dev.now);
   rig.brake_stops_aircraft = true;
-  rig.log = fopen("guard_approach.csv", "w");
+  rig.log = fopen("host_guard_approach.csv", "w");
   if (rig.log) {
-    fprintf(rig.log, "t_ms,true_mm,reading_mm,median_mm,state,brake\n");
+    fprintf(rig.log, "t_ms,model_mm,reading_mm,median_mm,state,brake\n");
     rig.run(4000);
     fclose(rig.log);
   }
-  FILE *f = fopen("display_frames.txt", "w");
+  FILE *f = fopen("host_display_frames.txt", "w");
   if (!f) { return; }
   struct Case { const char *name; uint8_t glyph, step; int16_t battery; bool valid; uint16_t mm; uint8_t state; bool host; };
   const Case cases[] = {
@@ -750,6 +750,6 @@ int main() {
     printf("%s %s\n", failures == before ? "ok  " : "FAIL", current);
   }
   printf("%d tests, %d checks, %d failures\n", n, checks, failures);
-  write_report_data();
+  write_host_examples();
   return failures ? 1 : 0;
 }

@@ -7,7 +7,7 @@ without the laptop:
 1. **Reads the forward range sensor fast.** Our own VL53L0X driver (`op_vl53l0x.h`) at the
    sensor's 20 ms minimum timing budget: about 45 readings a second against 5 with the stock
    200 ms budget. Each reading carries the device's range status and signal rate.
-2. **Brakes by itself.** `op_guard.h` predicts the range one aircraft response time ahead
+2. **Requests braking when armed.** `op_guard.h` predicts the range one aircraft response time ahead
    (0.7 s by default) from the median of the last three readings and their closing speed, and
    sends `rc 0 0 0 0` and `stop` to the flight controller when the prediction falls below the
    stop distance. It also brakes once when the sensor stops answering and, if asked, when the
@@ -15,9 +15,52 @@ without the laptop:
 3. **Shows the state.** The 8 x 8 matrix shows the planner's state as a letter, the step within
    it, the range and the battery; the top LED shows the guard's state (`op_display.h`).
 
-**Status, 2026-12-14.** Written and tested on a PC against a register model of the sensor: 24
-tests, all passing. **Not compiled for the board, not flashed, not flown.** The flights in the
-report read the stock `EXT tof?`. Everything under "To check on the bench" below is open.
+## Measurements in the final report
+
+The [final report](../../report/objectPilot_report_v3.pdf) is the source for the results below
+(Sections 3.6, 4.2, 4.3 and 7.2-7.3). These are historical results. The repository contains
+the firmware, measurement tools and regression tests. The original trial logs are not bundled.
+
+**ESP32 board.** The board passed 24 tests covering initialisation, calibration, continuous
+ranging, display, command parsing and braking. The 20 ms sensor budget gave about 45 Hz.
+One two-second window contained 95 distinct samples (47.5 Hz). An idle poll took one bus
+transaction and a complete read took three. The 200 ms reference budget gives about 5 Hz.
+
+**Flights.** All 31 flights used the forward range interface. The standard `EXT tof?` reply
+alone does not identify the firmware or whether the guard was armed. In the four December 10
+flights, the laptop received 633 replies to 636 ground and approach queries. In runs 01, 03
+and 04, the laptop polled at 8.94-9.42 Hz and saw the value change 4.81-4.98 times/s.
+Equal successive distances can be fresh samples. Of 823 tracking replies, only 12 had enough
+recent data to fit closing speed. No range trip occurred during tracking.
+
+**First brake request (Table 5b).** Each speed had 100 approaches from 1.20 m. Trigger time
+and ToF range were measured on the ESP32. Clearance at rest was estimated per trial using
+approach speed, the 0.25 s delay and the 0.45 s first-order lag measured in flight.
+
+| Speed (m/s) | Median first trigger (m) | Trigger range (m) | Estimated median at rest (m) | Trips |
+|---|---|---|---|---|
+| 0.10 | 0.376 | 0.356-0.402 | 0.306 | 100 |
+| 0.20 | 0.433 | 0.402-0.465 | 0.294 | 100 |
+| 0.30 | 0.497 | 0.469-0.551 | 0.288 | 104 |
+
+Four runs at 0.30 m/s had two distinct trips each. A repeated request during one trip does
+not increase the trip count. In 100 separate tests with a change from 0.90 m to 0.25 m,
+the median time to the first request was 32 ms (22-42 ms).
+
+**Hardware in the loop (Table 5c).** In a separate experiment the ESP32 processed recorded
+or generated inputs based on three December 10 profiles. The firmware loop ran every 2 ms.
+Each profile had 100 wall-only trials and 100 trials with a 0.25 m obstacle signal lasting
+0.5 s at varying times. The board issued one request in each of the 300 obstacle trials.
+
+| Profile | Sample rate (Hz) | Speed fits per wall trial | Wall trials with a trip | Obstacle trials with a trip | Median onset to request |
+|---|---|---|---|---|---|
+| 01 | 47.59 | 1,398 | 0/100 | 100/100 | 32 ms |
+| 03 | 47.60 | 1,421 | 0/100 | 100/100 | 32 ms |
+| 04 | 47.62 | 1,414 | 0/100 | 100/100 | 32 ms |
+
+The timing ends at the guard's brake decision. Direct measurement of aircraft travel after
+the request at each speed remains future flight work. The forward beam cannot cover obstacles
+beside or behind the aircraft.
 
 ## Files
 
@@ -33,7 +76,7 @@ report read the stock `EXT tof?`. Everything under "To check on the bench" below
 | `host_test/check_against_reference.py` | Compares our initialisation with the manufacturer's source |
 | `../../src/objectpilot/onboard_guard.py` | Laptop side: commands, parsers, bench tool |
 
-The four `op_*.h` files have no Arduino dependency: the bus and the clock are interfaces.
+The five `op_*.h` files have no Arduino dependency: the bus and the clock are interfaces.
 
 ## The driver against the manufacturer's
 
@@ -72,7 +115,7 @@ States: disarmed (after boot), armed, tripped, fault.
 - **Watchdog (optional):** silent laptop for `watchdog_ms`: one brake, then one a second.
 - It can only brake. No command of the protocol moves the aircraft.
 
-Defaults: stop 0.30 m (the laptop's own hard floor), clear 0.40 m, look-ahead 0.7 s (the
+Defaults: stop 0.30 m (predicted clearance threshold), clear 0.40 m, look-ahead 0.7 s (the
 aircraft's measured rc response: 0.25 s delay and 0.45 s lag).
 
 ## Protocol
@@ -87,8 +130,8 @@ sketch registers `DIY` for user commands). These are our commands, not DJI's.
 | `EXT DIY off`, `EXT DIY ack` | `opg ok` |
 | `EXT DIY st <glyph 0-8> <step 0-8>` | `opg ok` |
 | `EXT DIY dbg?` | `opd <budget_us> <period_ms> <complete> <other> <status> <signal> <bus_errors> <init>` |
-| `EXT tof?` (stock) | `tof <mm>`: median of the last 0.2 s, 8190 without a target |
-| `EXT version?` (stock) | `version objectpilot-guard-1` |
+| `EXT tof?` (standard) | `tof <mm>`: median of the last 0.2 s, 8190 without a target |
+| `EXT version?` (identity) | `version objectpilot-guard-1` |
 
 State 0 disarmed, 1 armed, 2 tripped, 3 fault. Cause 0 none, 1 range, 2 sensor, 3 watchdog.
 Glyphs: 0 idle, 1 listen, 2 search, 3 approach, 4 arrived, 5 next target, 6 track, 7 land,
@@ -107,7 +150,7 @@ row 7     battery: one light per 12.5 %; blue, purple from 30 %, red and flashin
 top LED   green armed, red tripped, magenta fault, off disarmed
 ```
 
-## Tests on the PC
+## Independent host regression tests
 
 ```bat
 firmware\tof_guard\host_test\run_tests.bat
@@ -119,7 +162,10 @@ python -m pytest tests\test_onboard_guard.py
 test_main.cpp`). It also parses the sketch against stub Arduino and RMTT headers, which finds
 syntax and type errors but is not a build for the board.
 
-The model produces a reading every 21 ms from a scripted scene. Results:
+The 24 C++ tests in `host_test/` run on a PC with a scripted register model that produces
+one sample every 21 ms. The CSV and display examples prefixed `host_` belong to this suite.
+The following results describe its fixtures only. They are independent of the ESP32 tests
+and do not supply the measurements in Tables 5b or 5c.
 
 | Test | Result |
 |---|---|
@@ -127,42 +173,28 @@ The model produces a reading every 21 ms from a scripted scene. Results:
 | Read | 95 readings in 2 s, each returned once, none lost; at most 3 bus transactions per poll, 1 when idle |
 | Failed initialisation | No device, wrong ID, SPAD or calibration timeout, budget too short: each reported, none hangs |
 | Wall appears at 0.30 m | Brake command 50 ms later (3 readings) |
-| Closing at 0.30 m/s, defaults | Brake at 0.53 m; with the measured response model the aircraft stops at 0.32 m |
+| Closing at 0.30 m/s, defaults | Brake at 0.53 m; estimated clearance at rest 0.32 m |
 | 2 min at the 0.50 m stand-off, 1 cm noise, 3 cm sway | No trip |
 | One bad reading / three | No trip / trip |
 | Empty space | No trip, no fault |
 | Sensor stalls or bus fails | Fault within 0.28 s, one brake, recovery |
 | Laptop silent, watchdog 1 s | Brake at 1.0 s, then one a second |
 
-These are properties of the code against our model of the sensor and of the aircraft. They say
-nothing yet about the real sensor's noise at 20 ms or the real aircraft's braking.
+## Repeating measurements
 
-## To check on the bench, in this order
+Use the DJI RMTT board package and RMTT_Libs for the TT sketch. Keep a restore method for
+the specific controller. Verify the version, start-up sensor status and 20000 us budget.
+Keep the motors off for bench tests and monitor temperature. The laptop bench tool queries
+identity before arming and disarms on exit when it armed the guard.
 
-Keep a way back first: DJI's tools restore the factory firmware; do not flash without one.
+```sh
+python -m objectpilot.onboard_guard bench --seconds 30
+python -m objectpilot.onboard_guard bench --arm 0.30 0.40
+```
 
-1. **Build and flash.** Arduino IDE, DJI's RMTT board package, RMTT_Libs. The USB log prints
-   `objectpilot-guard-1: sensor ok, budget 20000 us`.
-2. **Do the commands arrive?** `python -m objectpilot.onboard_guard bench --seconds 30`, motors
-   off. Unknown until tried: whether the delivered flight controller passes `EXT DIY ...`.
-3. **Sensor.** `dbg?`: reading period (expected 21-24 ms), share of status 11, bus errors.
-   Then repeat the November 7 grid with `python -m objectpilot.tof_bench` through `EXT tof?`
-   and compare bias and noise with the stock numbers (0.7-3.5 mm at 200 ms). Noise at 20 ms is
-   not measured; ST lists 20 ms as its high-speed profile with lower accuracy.
-4. **Guard, motors off.** `bench --arm 0.30 0.40`, move a board towards the sensor at walking
-   pace: trip distance, the display, the top LED, the trip counter.
-5. **Replies on the laptop's socket.** The laptop receives replies to the controller's own
-   traffic (the stock firmware's `unknown command: keepalive` lines showed that). A brake makes
-   the flight controller answer `stop`; that `ok` may be taken for the answer to a laptop
-   command in flight. Log every line during step 4 with motors on the ground and decide how the
-   flight link must treat it.
-6. **Braking in the air.** Hover in rc at 0.2 m/s towards a soft wall, guard armed, laptop
-   floor rule still on: where does it stop against the simulated 0.32 m?
-7. **Temperature.** The controller shut down at 99 C on the bench with motors off (November
-   7); a 45 Hz loop is more work than a 5 Hz one.
-
-Only then switch a flight loop over (tracking first: it already polls nine times a second).
-`GuardSession.show(phase)` and `poll()` in `onboard_guard.py` are the two calls it needs.
+For a new build, check command routing, bus errors and sensor noise under the test lighting.
+Check UART replies on the laptop socket, particularly late acknowledgements. The software
+boots disarmed and the laptop's own range limits remain in force.
 
 ## Licences
 
