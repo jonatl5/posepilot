@@ -25,6 +25,8 @@
 .team { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
 .team .card h3 { margin: 0 0 6px; font-size: 17px; }
 .team .card p { font-size: 15px; }
+.team .card ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 15px; }
+.team .card li { margin: 0 0 6px; }
 @media (max-width: 900px) { .team { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 560px) { .team { grid-template-columns: 1fr; } }
 </style>
@@ -296,10 +298,10 @@
     </div>
   </div>
   <div class="team">
-    <div class="card"><h3>Jonathan Lu</h3><p class="kicker">Planning, control and detection</p><p>Step planner, ordered visits, the predictive tracker, the fine-tuned print detector and the ESP32 range guard.</p></div>
-    <div class="card"><h3>Torres Zeng</h3><p class="kicker">Hardware and integration</p><p>Camera, SDK and control interfaces, range-sensor bench tests and analysis, the final presentation and report.</p></div>
-    <div class="card"><h3>Eric Liu</h3><p class="kicker">Vision and speech</p><p>Print labels, detection comparisons and the evaluation of spoken commands.</p></div>
-    <div class="card"><h3>Harshith Gorthy</h3><p class="kicker">Website, reports and slides</p><p>The project website and weekly log, early research and scoping, the first report draft and the demo slides.</p></div>
+    <div class="card"><h3>Jonathan Lu</h3><p class="kicker">Planning, control and detection</p><ul><li>The stop-and-go step planner and its connection to the drone, including calibrating its moves from the calibration flight</li><li>Ordered visits to several prints</li><li>The predictive tracker for following a moving print</li><li>Fine-tuning the print detector and shortening each look for the demo runs</li><li>The ESP32 range-guard firmware</li><li>Tests for the planner, visits and tracker</li></ul></div>
+    <div class="card"><h3>Torres Zeng</h3><p class="kicker">Hardware and integration</p><ul><li>Lining up the camera, the drone SDK and the control interfaces</li><li>Validating the software on Windows and Linux</li><li>Range-sensor bench checks and the wall-sweep measurements</li><li>Analysing the range sensor in the demo flights and linking it to the guard tests</li><li>The final presentation, and publishing the final report</li></ul></div>
+    <div class="card"><h3>Eric Liu</h3><p class="kicker">Vision and speech</p><ul><li>Reviewing the labels used to train and test the print detector</li><li>Comparing detectors on small, far-away prints</li><li>The spoken-command code and its tests</li><li>Recordings for comparing speech recognizers, and evaluating spoken commands</li><li>Tracing each spoken request through the demo flights</li></ul></div>
+    <div class="card"><h3>Harshith Gorthy</h3><p class="kicker">Website, documentation and reports</p><ul><li>The project website, its redesign and the weekly log</li><li>The infrared camera study and the project task list</li><li>Reworking the site and demo plan when the project moved from people to objects</li><li>The first final-report draft and the demo-day slides</li><li>The final website update from the finished report</li></ul></div>
   </div>
 </section>
 
