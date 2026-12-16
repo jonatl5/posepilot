@@ -269,6 +269,7 @@ Type "fly" to take off, anything else to cancel: """
         obs = self.last
         while True:
             decision = self.decide(obs)
+            self.guard_phase(decision.phase)
             self.rec.write(dict(event="decision", phase=decision.phase, reason=decision.reason,
                                 command=decision.command, outcome=decision.outcome))
             if decision.outcome:
@@ -661,6 +662,8 @@ def main(argv=None):
                      help="one look at every frame with --weights, no crops and no second model: for weights "
                           "fine-tuned on the targets (models/yolo11s_prints.pt)")
     fly.add_argument("--host", default="192.168.10.1")
+    fly.add_argument("--guard-telemetry", action="store_true",
+                     help="show planner phases and log ESP32 status at transitions, without arming")
     fly.add_argument("--no-frames", action="store_true", help="do not save observed frames as JPEG")
     show.add_argument("log")
     a = parser.parse_args(argv)
@@ -750,6 +753,7 @@ def main(argv=None):
         parser.error(f"--class-name: {sorted(set(names)-aircraft.labels)} are not classes of both detectors")
     recorder = None
     try:
+        aircraft.guard_telemetry = a.guard_telemetry
         recorder = Recorder(a.out, save_frames=not a.no_frames)
         recorder.write(dict(event="start", mode="fly", plan=asdict(plan), planner=asdict(config),
                             weights=Path(a.weights).name, confidence=a.confidence, imgsz=a.imgsz,

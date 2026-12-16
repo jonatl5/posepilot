@@ -35,6 +35,12 @@ struct GuardConfig {
 enum GuardState { kDisarmed = 0, kArmed = 1, kTripped = 2, kFault = 3 };
 enum GuardCause { kCauseNone = 0, kCauseRange = 1, kCauseSensor = 2, kCauseWatchdog = 3 };
 
+// Per-arm totals. The first decision survives release, retrips and repeated brakes.
+struct Trial {
+  uint32_t armed_ms, first_ms;
+  uint16_t first_mm, range_trips, other_trips;
+};
+
 class Guard {
  public:
   static const int32_t kMaxClosingMmS = 1500;   // faster than the aircraft flies indoors
@@ -43,7 +49,7 @@ class Guard {
   Guard()
       : state_(kDisarmed), cause_(kCauseNone), trips_(0), trip_mm_(0), last_brake_mm_(0), below_(0),
         last_brake_ms_(0), clear_since_ms_(0), armed_ms_(0), clear_running_(false),
-        watchdog_fired_(false) {}
+        watchdog_fired_(false), trial_() {}
 
   bool arm(const GuardConfig &config, uint32_t now_ms) {
     if (!config.ok()) { return false; }
@@ -53,6 +59,8 @@ class Guard {
     clear_running_ = false;
     watchdog_fired_ = false;
     armed_ms_ = now_ms;
+    trial_ = Trial();
+    trial_.armed_ms = now_ms;
     return true;
   }
   void disarm() { state_ = kDisarmed; below_ = 0; }
@@ -80,6 +88,10 @@ class Guard {
         cause_ = kCauseRange;
         trips_++;
         trip_mm_ = mm;
+        if (trial_.range_trips++ == 0) {
+          trial_.first_ms = now_ms;
+          trial_.first_mm = mm;
+        }
         last_brake_mm_ = mm;
         clear_running_ = false;
         last_brake_ms_ = now_ms;
@@ -120,6 +132,7 @@ class Guard {
         (uint32_t)(now_ms - armed_ms_) > config_.stale_ms) {
       state_ = kFault;          // blind: stop once and tell the laptop
       cause_ = kCauseSensor;
+      trial_.other_trips++;
       trips_++;
       brake = true;
     }
@@ -131,6 +144,7 @@ class Guard {
       } else if (!watchdog_fired_) {
         watchdog_fired_ = true;
         cause_ = kCauseWatchdog;
+        trial_.other_trips++;
         trips_++;
         last_brake_ms_ = now_ms;
         brake = true;
@@ -142,6 +156,7 @@ class Guard {
     return brake;
   }
 
+  const Trial &trial() const { return trial_; }
   GuardState state() const { return state_; }
   GuardCause cause() const { return cause_; }
   uint16_t trips() const { return trips_; }          // counts up; survives a release
@@ -156,6 +171,7 @@ class Guard {
   uint8_t below_;
   uint32_t last_brake_ms_, clear_since_ms_, armed_ms_;
   bool clear_running_, watchdog_fired_;
+  Trial trial_;
 };
 
 }  // namespace op

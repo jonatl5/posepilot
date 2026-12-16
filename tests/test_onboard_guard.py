@@ -3,7 +3,7 @@ import pytest
 
 from objectpilot import onboard_guard as og
 from objectpilot.ground_link import GroundLink
-from objectpilot.step_flight import permitted_flight
+from objectpilot.step_flight import FlightPlan, FlightSession, permitted_flight
 from objectpilot.track_flight import permitted_track
 
 
@@ -13,7 +13,7 @@ def test_commands_match_the_firmware_grammar():
     assert og.state_command("track") == "EXT DIY st 6 0"
     assert og.state_command("final") == "EXT DIY st 3 5"
     assert og.state_command("approach", 2) == "EXT DIY st 3 2"
-    for command in (og.STATUS_QUERY, og.DEBUG_QUERY, og.DISARM, og.ACKNOWLEDGE, og.arm_command(),
+    for command in (og.STATUS_QUERY, og.TRIP_QUERY, og.DEBUG_QUERY, og.DISARM, og.ACKNOWLEDGE, og.arm_command(),
                     *(og.state_command(p) for p in og.PHASE_DISPLAY)):
         assert og.is_guard_command(command), command
     # The firmware refuses these too (host_test protocol_commands).
@@ -38,7 +38,7 @@ def test_no_guard_command_can_be_a_flight_command():
 
 def test_links_permit_the_guard_commands_and_nothing_new():
     link = GroundLink.__new__(GroundLink)          # no socket: only the allowlist is used
-    for command in (og.STATUS_QUERY, og.DEBUG_QUERY, og.arm_command(), og.DISARM, og.ACKNOWLEDGE,
+    for command in (og.STATUS_QUERY, og.TRIP_QUERY, og.DEBUG_QUERY, og.arm_command(), og.DISARM, og.ACKNOWLEDGE,
                     og.state_command("search")):
         assert link.permitted(command)
         assert permitted_flight(command)
@@ -169,3 +169,50 @@ def test_bench_summary_counts_fresh_readings():
     assert summary["present"] and summary["polls"] >= 3
     assert summary["fresh_polls"] == summary["polls"]-1
     assert link.sent[-2] == og.DISARM                     # disarmed before the last counters
+
+
+def test_guard_replies_cannot_satisfy_an_unrelated_request():
+    snap = "opt 1000 47 100 800 497 2 0"
+    assert og.parse_trip(snap) == og.TripSnapshot(1000, 47, 100, 800, 497, 2, 0)
+    assert og.matches_guard_reply(og.TRIP_QUERY, snap)
+    assert not og.matches_guard_reply(og.STATUS_QUERY, snap)
+    for wrong in ("opg ok", "ok", "opd 20000 21 100 2 11 512 0 0", "opg error"):
+        assert not og.matches_guard_reply(og.STATUS_QUERY, wrong)
+    assert not og.matches_guard_reply(og.DISARM, "opg 1234 12 532 1 1 0 0 87")
+    assert not og.is_guard_command("EXT DIY arm 300 200 700 0")
+    assert not og.is_guard_command("EXT DIY arm 300 400 700 1")
+    for bad in ("opt 1000 47 100 800 497 0 0", "opt 1000 47 100 1001 497 1 0",
+                "opt 1000 47 100 800 0 1 0", "opt 1000 47 100 800 497 65536 0"):
+        assert og.parse_trip(bad) is None
+
+
+def test_phase_telemetry_is_opt_in_and_never_arms_or_moves():
+    rows = []
+
+    class MemoryLog:
+        write = staticmethod(rows.append)
+
+    f = FlightSession(None, FlightPlan(), MemoryLog())
+    f.guard_phase("search")
+    assert not rows
+    link = FakeLink()
+    f.telemetry = og.GuardSession(link)
+    for phase in ("search", "search", "look", "level", "track", "land"):
+        f.guard_phase(phase)
+    assert [r["phase"] for r in rows] == ["search", "look", "level", "track", "land"]
+    assert all(r["status"]["state"] == "disarmed" for r in rows)
+    assert all(c == og.STATUS_QUERY or c.startswith("EXT DIY st ") for c in link.sent)
+
+    def timeout(command, seconds):
+        raise TimeoutError(command)
+
+    link.request = timeout
+    f.guard_phase("idle")
+    assert f.telemetry is None and rows[-1]["event"] == "guard_unavailable"
+
+
+def test_guard_counters_wrap():
+    monitor = og.GuardMonitor()
+    monitor.update(status(100, trips=65535))
+    assert monitor.update(status(105, trips=0)) == ["trip"]
+    assert og.parse_trip("opt 40 95 4294967290 0 280 1 0").first_ms == 0

@@ -35,7 +35,7 @@ import numpy as np
 
 from .core import parse_ext_tof
 from .ground_link import GroundLink
-from .onboard_guard import is_guard_command
+from .onboard_guard import GuardSession, is_guard_command, state_command
 from .stepwise import check_command, fit_wall_normal, summarize
 from .vision import detect_crop, detect_tiled, focus_crop, steady
 
@@ -225,6 +225,7 @@ class FlightSession:
         self.errors = self.timeouts = self.commands = self.observations = 0
         self.started = self.last = self.last_sent = None
         self.speed = plan.speed_cm_s
+        self.telemetry = None
 
     def checklist(self):
         return checklist(self.p)
@@ -271,6 +272,7 @@ class FlightSession:
             self.guard(self.observe("takeoff"))
             self.climb()
             outcome = self.mission() or outcome
+            self.guard_phase("land")  # skip optional communication on abort
         except Abort as stop:
             outcome = stop.reason
         except KeyboardInterrupt:
@@ -282,10 +284,37 @@ class FlightSession:
                 self.land()
         return self.finish(outcome)
 
+    def guard_phase(self, phase):
+        """Optional status at phase transitions only. No change to the range or rc loops."""
+        session = self.telemetry
+        if session is None:
+            return
+        try:
+            if session.shown == state_command(phase):
+                return
+            session.show(phase)
+            status, events = session.poll()
+            if status is None:
+                raise RuntimeError("invalid guard status")
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.telemetry = None
+            self.rec.write(dict(event="guard_unavailable", phase=phase, reason=str(exc)))
+            return
+        self.rec.write(dict(event="guard", phase=phase, status=asdict(status), changes=events))
+
     def preflight(self):
         p = self.p
         if self.query("command") != "ok":
             raise Abort("no_sdk_mode")
+        if getattr(self.a, "guard_telemetry", False):
+            session = GuardSession(self.a.link, timeout=.1)
+            try:
+                if not session.present():
+                    raise RuntimeError("unrecognized guard firmware")
+                self.telemetry = session
+                self.guard_phase("idle")
+            except (OSError, RuntimeError) as exc:
+                self.rec.write(dict(event="guard_unavailable", phase="idle", reason=str(exc)))
         self.query("sdk?")
         battery = self.query("battery?")
         if not battery.isdigit() or int(battery) < p.min_battery_takeoff:
@@ -467,6 +496,7 @@ class CalibrationFlight(FlightSession):
 
     def mission(self):
         self.approach()
+        self.guard_phase("approach")
         for _ in range(self.p.repeats):
             for first, second, large in TRIALS:
                 self.recenter()
@@ -1107,6 +1137,8 @@ def main(argv=None):
     fly.add_argument("--confidence", type=float, default=.45)
     fly.add_argument("--imgsz", type=int, default=640, help="YOLO input size; small targets are also searched in crops")
     fly.add_argument("--host", default="192.168.10.1")
+    fly.add_argument("--guard-telemetry", action="store_true",
+                     help="show planner phases and log ESP32 status at transitions, without arming")
     fly.add_argument("--mission-pad", action="store_true", help="enable downward mission-pad detection (mon)")
     fly.add_argument("--no-frames", action="store_true", help="do not save observed frames as JPEG")
     analyze_cmd.add_argument("log")
@@ -1142,6 +1174,7 @@ def main(argv=None):
     aircraft = TelloAircraft(a.host, a.weights, plan.label, a.confidence, a.imgsz)
     recorder = None
     try:
+        aircraft.guard_telemetry = a.guard_telemetry
         recorder = Recorder(a.out, save_frames=not a.no_frames)
         recorder.write(dict(event="start", mode="fly", plan=asdict(plan), weights=Path(a.weights).name,
                             confidence=a.confidence))

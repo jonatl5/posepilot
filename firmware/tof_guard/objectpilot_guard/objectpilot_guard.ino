@@ -29,7 +29,7 @@
 #include "op_display.h"
 #include "op_protocol.h"
 
-#define OP_VERSION "objectpilot-guard-1"
+#define OP_VERSION "objectpilot-guard-2"
 
 static const uint32_t TIMING_BUDGET_US = 20000;  // sensor minimum; the stock sketch uses 200000
 static const uint32_t UART_GAP_MS = 12;          // the flight controller splits commands by time
@@ -98,18 +98,25 @@ class Locked {
 
 // One writer at a time, and never two messages closer than UART_GAP_MS: commands
 // to the flight controller carry no terminator and would run together.
-static void uart_send(const char *text) {
-  xSemaphoreTake(uart_lock, portMAX_DELAY);
+static void uart_write_locked(const char *text) {
   const uint32_t since = millis() - last_uart_ms;
   if (since < UART_GAP_MS) { delay(UART_GAP_MS - since); }
   Serial1.print(text);
   last_uart_ms = millis();
+}
+
+static void uart_send(const char *text) {
+  xSemaphoreTake(uart_lock, portMAX_DELAY);
+  uart_write_locked(text);
   xSemaphoreGive(uart_lock);
 }
 
 static void send_brake() {
-  uart_send("[TELLO] rc 0 0 0 0");   // sticks to zero: no reply, acts in rc flight
-  uart_send("[TELLO] stop");         // hover: also ends a distance command
+  // Keep status replies from interleaving the two requests.
+  xSemaphoreTake(uart_lock, portMAX_DELAY);
+  uart_write_locked("[TELLO] rc 0 0 0 0");
+  uart_write_locked("[TELLO] stop");
+  xSemaphoreGive(uart_lock);
 }
 
 // ---- commands from the laptop and replies from the drone --------------------
@@ -120,8 +127,8 @@ static void note_host() {
 }
 
 static void fill_status(op::StatusReport *r) {
-  const uint32_t now = millis();
   Locked lock;
+  const uint32_t now = millis();
   uint16_t mm = 0;
   r->range_valid = ranges.median(now, op::RangeTracker::kCapacity, TOF_REPLY_WINDOW_MS, &mm);
   r->range_mm = r->range_valid ? mm : 0;
@@ -162,6 +169,14 @@ int diy_callback(int argc, char *argv[], char argv2[]) {
       op::StatusReport r;
       fill_status(&r);
       op::format_status(line, sizeof(line), r);
+      uart_send(line);
+      return 0;
+    }
+    case op::kVerbTrip: {
+      {
+        Locked lock;
+        op::format_trip(line, sizeof(line), millis(), ranges.sequence(), guard.trial());
+      }
       uart_send(line);
       return 0;
     }
@@ -269,18 +284,19 @@ static void draw(uint32_t now) {
 void guard_task(void *arg) {
   uint32_t last_draw_ms = 0, last_battery_ms = 0;
   for (;;) {
-    const uint32_t now = millis();
     bool brake = false;
     op::RangeFrame frame;
-    if (sensor_ok && sensor.poll(&frame) == op::Vl53l0x::kSample) {
-      Locked lock;
-      ranges.push(now, frame.mm, frame.valid());
-      last_frame = frame;
-      if (frame.status == op::kStatusRangeComplete) { count_complete++; } else { count_other++; }
-      brake = guard.on_sample(now, ranges);
-    }
+    const bool ready = sensor_ok && sensor.poll(&frame) == op::Vl53l0x::kSample;
+    uint32_t now;
     {
       Locked lock;
+      now = millis();  // time of the guard decision after I2C, before UART or host polling
+      if (ready) {
+        ranges.push(now, frame.mm, frame.valid());
+        last_frame = frame;
+        if (frame.status == op::kStatusRangeComplete) { count_complete++; } else { count_other++; }
+        brake = guard.on_sample(now, ranges);
+      }
       const uint32_t newest = ranges.empty() ? ranging_since_ms : ranges.last_ms();
       brake = guard.on_tick(now, newest, last_host_ms) || brake;
     }

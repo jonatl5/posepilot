@@ -4,6 +4,7 @@
 // line "DIY <words>" (the stock sketch registers DIY for user commands), and
 // sends back whatever the controller prints. These are our commands, not DJI's:
 //
+//   EXT DIY trip?                           first range request and per-arm counters
 //   EXT DIY g?                              status, see format_status
 //   EXT DIY arm <stop> <clear> <look> <wd>  arm the guard: stop and clear distance
 //                                           in mm, look-ahead and laptop watchdog in
@@ -20,11 +21,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "op_guard.h"
 
 namespace op {
 
 enum HostVerb {
-  kVerbNone = 0, kVerbStatus, kVerbArm, kVerbOff, kVerbAck, kVerbState, kVerbDebug
+  kVerbNone = 0, kVerbStatus, kVerbArm, kVerbOff, kVerbAck, kVerbState, kVerbDebug, kVerbTrip
 };
 
 struct HostCommand {
@@ -54,6 +56,7 @@ inline bool parse_host_command(int argc, const char *const argv[], HostCommand *
   const char *verb = argv[1];
   long a = 0, b = 0, c = 0, d = 0;
   if (!strcmp(verb, "g?") && argc == 2) { out->verb = kVerbStatus; return true; }
+  if (!strcmp(verb, "trip?") && argc == 2) { out->verb = kVerbTrip; return true; }
   if (!strcmp(verb, "dbg?") && argc == 2) { out->verb = kVerbDebug; return true; }
   if (!strcmp(verb, "off") && argc == 2) { out->verb = kVerbOff; return true; }
   if (!strcmp(verb, "ack") && argc == 2) { out->verb = kVerbAck; return true; }
@@ -98,6 +101,13 @@ inline int format_status(char *buffer, size_t size, const StatusReport &r) {
                   (unsigned long)r.sequence, (unsigned long)r.age_ms, (unsigned)r.range_mm,
                   r.range_valid ? 1u : 0u, (unsigned)r.state, (unsigned)r.cause,
                   (unsigned)r.trips, (int)r.battery_pct);
+}
+
+inline int format_trip(char *buffer, size_t size, uint32_t now_ms, uint32_t sequence, const Trial &t) {
+  return snprintf(buffer, size, "opt %lu %lu %lu %lu %u %u %u",
+                  (unsigned long)now_ms, (unsigned long)sequence,
+                  (unsigned long)t.armed_ms, (unsigned long)t.first_ms,
+                  (unsigned)t.first_mm, (unsigned)t.range_trips, (unsigned)t.other_trips);
 }
 
 struct DebugReport {

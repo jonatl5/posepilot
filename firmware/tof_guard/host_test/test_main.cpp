@@ -344,12 +344,24 @@ TEST(guard_brakes_before_the_stop_distance_when_closing) {
   CHECK_EQ(rig.guard.state(), op::kTripped);
   CHECK_EQ(rig.guard.cause(), op::kCauseRange);
   CHECK_EQ(rig.guard.trips(), 1);
+  CHECK_EQ(rig.guard.trial().range_trips, 1);
+  CHECK_EQ(rig.guard.trial().first_ms, rig.first_brake_ms);
   CHECK(rig.brakes.size() <= 8);                       // repeated only while still closing
   CHECK(rig.scene.speed_mm_s < 5);
   CHECK_NEAR(rig.scene.range_mm, 300, 45);             // stopped at the stop distance
   printf("    host model, closing 0.30 m/s: brake at %.0f mm model range, %u brake command(s), "
          "stopped at %.0f mm\n", rig.brake_range.empty() ? -1. : rig.brake_range[0],
          (unsigned)rig.brakes.size(), rig.scene.range_mm);
+  const uint16_t first_mm = rig.guard.trial().first_mm;
+  rig.guard.acknowledge();
+  rig.scene.range_mm = 250;  // second obstacle, below the threshold even at rest
+  rig.run(160);
+  CHECK_EQ(rig.guard.trial().range_trips, 2);
+  CHECK_EQ(rig.guard.trial().first_ms, rig.first_brake_ms);
+  CHECK_EQ(rig.guard.trial().first_mm, first_mm);
+  CHECK(rig.guard.arm(op::GuardConfig(), rig.dev.now));
+  CHECK_EQ(rig.guard.trial().range_trips, 0);
+  CHECK_EQ(rig.guard.trial().first_mm, 0);
 }
 
 TEST(guard_reacts_within_three_readings) {
@@ -633,6 +645,8 @@ static bool parse(const char *line, op::HostCommand *out) {
 
 TEST(protocol_commands) {
   op::HostCommand c;
+  CHECK(parse("DIY trip?", &c)); CHECK_EQ(c.verb, op::kVerbTrip);
+  CHECK(!parse("DIY trip? x", &c));
   CHECK(parse("DIY g?", &c)); CHECK_EQ(c.verb, op::kVerbStatus);
   CHECK(parse("DIY dbg?", &c)); CHECK_EQ(c.verb, op::kVerbDebug);
   CHECK(parse("DIY off", &c)); CHECK_EQ(c.verb, op::kVerbOff);
@@ -660,6 +674,9 @@ TEST(protocol_commands) {
 TEST(protocol_replies) {
   // The same lines are parsed in tests/test_onboard_guard.py.
   char line[96];
+  const op::Trial t = {100, 800, 497, 2, 0};
+  op::format_trip(line, sizeof(line), 1000, 47, t);
+  CHECK(!strcmp(line, "opt 1000 47 100 800 497 2 0"));
   op::StatusReport r;
   r.sequence = 1234; r.age_ms = 12; r.range_mm = 532; r.range_valid = true; r.state = op::kArmed;
   r.cause = op::kCauseNone; r.trips = 0; r.battery_pct = 87;

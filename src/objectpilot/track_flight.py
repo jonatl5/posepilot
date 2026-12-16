@@ -389,6 +389,7 @@ AFTER THE ARRIVAL{' AT THE LAST TARGET' if self.targets or self.ask_count > 1 el
         # The flight layer lands 30 cm above the planner's height limit; while tracking, above tracking's.
         self.p = replace(self.p, max_seconds=self.clock()-self.started+self.track_seconds+45.,
                          max_height_cm=max(self.p.max_height_cm, 100*t.max_height_m+30.))
+        self.guard_phase("track")
         self.a.track_start()
         try:
             return self._track(t, normal)
@@ -742,7 +743,7 @@ def main(argv=None):
         if "-h" in argv or "--help" in argv:
             parser.print_help()
             print("\nEvery option of `python -m objectpilot.step_approach fly` is accepted as well "
-                  "(--free-height, --class-name, --weights, --far-weights, --listen, ...).")
+                  "(--free-height, --class-name, --weights, --far-weights, --listen, --guard-telemetry, ...).")
             return 0
         a, rest = parser.parse_known_args(argv[1:])
         if a.out is None:

@@ -1,7 +1,8 @@
 """Laptop side of the controller's range guard (firmware/tof_guard).
 
 With that firmware the expansion controller reads the forward range sensor about 45 times a
-second and, when armed, requests braking locally. The laptop can then query status. This module is what the laptop needs for it: the command strings, the reply parsers,
+second and, when armed, requests braking locally. The laptop can then query status.
+This module supplies command strings, reply parsers,
 the bookkeeping across polls, the mapping from the planner's phase to the LED display, and a
 bench tool that exercises all of it with the aircraft on the table.
 
@@ -22,6 +23,7 @@ import time
 from .core import RangeSample
 
 STATUS_QUERY = "EXT DIY g?"
+TRIP_QUERY = "EXT DIY trip?"
 DEBUG_QUERY = "EXT DIY dbg?"
 DISARM = "EXT DIY off"
 ACKNOWLEDGE = "EXT DIY ack"
@@ -40,20 +42,26 @@ PHASE_DISPLAY = {
     "face": ("approach", 1), "sweep": ("approach", 2), "lateral": ("approach", 3),
     "center": ("approach", 4), "final": ("approach", 5), "verify": ("approach", 6),
     "close": ("approach", 7), "transit": ("next", 0), "track": ("track", 0),
+    "level": ("approach", 4), "look": ("search", 2), "tour": ("next", 0),
     "land": ("land", 0), "abort": ("error", 0),
 }
-_GUARD_COMMAND = re.compile(r"EXT DIY (?:g\?|dbg\?|off|ack|st [0-8](?: [0-8])?|arm \d{3,4} \d{3,4} \d{1,4} \d{1,4})")
+_GUARD_COMMAND = re.compile(r"EXT DIY (?:g\?|dbg\?|trip\?|off|ack|st [0-8](?: [0-8])?|arm [0-9]{3,4} [0-9]{3,4} [0-9]{1,4} [0-9]{1,4})")
 
 
 def is_guard_command(command):
     """True for exactly the commands the guard firmware defines. None of them can move the
     aircraft: the firmware's only output to the flight controller is a brake."""
-    return bool(_GUARD_COMMAND.fullmatch(command))
+    if not _GUARD_COMMAND.fullmatch(command):
+        return False
+    if command.startswith("EXT DIY arm "):
+        stop, clear, look, wd = map(int, command.split()[3:])
+        return 150 <= stop < clear <= 1200 and stop <= 1000 and look <= 1000 and (wd == 0 or 300 <= wd <= 5000)
+    return True
 
 
 def arm_command(stop_m=.30, clear_m=.40, lookahead_s=.7, watchdog_s=0.):
     """Arm the guard. The limits are the firmware's own (op_guard.h, GuardConfig::ok); the
-    defaults are its defaults: the laptop's 0.30 m floor, and a look-ahead equal to the
+    defaults are its defaults: the guard's 0.30 m threshold, and a look-ahead equal to the
     aircraft's measured response (0.25 s delay + 0.45 s lag)."""
     stop, clear = round(stop_m*1000), round(clear_m*1000)
     look, watchdog = round(lookahead_s*1000), round(watchdog_s*1000)
@@ -98,7 +106,7 @@ def parse_status(reply, request_start):
     if not match:
         return None
     sequence, age, mm, valid, state, cause, trips, battery = map(int, match.groups())
-    if sequence >= 2**32 or age >= 2**32 or battery > 100:
+    if sequence >= 2**32 or age >= 2**32 or battery > 100 or trips >= 2**16 or mm >= 2**16:
         return None
     in_range = bool(valid) and 0 < mm < 8190
     return GuardStatus(sequence, age, mm/1000 if in_range else None, STATES[state], CAUSES[cause], trips,
@@ -114,6 +122,45 @@ def parse_debug(reply):
     out = dict(zip(keys, map(int, match.groups())))
     out["signal_mcps"] = out["signal_fp97"]/128
     return out
+
+
+@dataclass(frozen=True)
+class TripSnapshot:
+    """Board clock and counts since the last arm. Repeated brakes are excluded."""
+    now_ms: int
+    sequence: int
+    armed_ms: int
+    first_ms: int
+    first_mm: int
+    range_trips: int
+    other_trips: int
+
+
+def parse_trip(reply):
+    match = re.fullmatch(r"opt ([0-9]{1,10}(?: [0-9]{1,10}){6})", reply.strip())
+    if not match:
+        return None
+    fields = list(map(int, match[1].split()))
+    if max(fields[:4]) >= 2**32 or max(fields[4:]) >= 2**16:
+        return None
+    t = TripSnapshot(*fields)
+    if t.range_trips:
+        if not 0 < t.first_mm < 8190 or (t.first_ms-t.armed_ms) % 2**32 > (t.now_ms-t.armed_ms) % 2**32:
+            return None
+    elif t.first_ms or t.first_mm:
+        return None
+    return t
+
+
+def matches_guard_reply(command, reply):
+    """Discard late acknowledgements, diagnostics and replies to different queries."""
+    if command == STATUS_QUERY:
+        return parse_status(reply, 0.) is not None
+    if command == DEBUG_QUERY:
+        return parse_debug(reply) is not None
+    if command == TRIP_QUERY:
+        return parse_trip(reply) is not None
+    return is_guard_command(command) and reply in ("opg ok", "opg error")
 
 
 class GuardMonitor:
@@ -133,9 +180,10 @@ class GuardMonitor:
         events, before = [], self.previous
         if before is not None:
             backwards = (status.sequence-before.sequence) % 2**32 >= 2**31
-            if backwards or status.trips < before.trips:
+            delta = (status.trips-before.trips) % 2**16
+            if backwards or delta >= 2**15:
                 events.append("restart")
-            elif status.trips > before.trips:
+            elif delta:
                 events.append("trip")
             if status.state == "fault" and before.state != "fault":
                 events.append("fault")
@@ -200,6 +248,13 @@ class GuardSession:
             return None, ["malformed"]
         return status, self.monitor.update(status)
 
+    def trip(self):
+        reply, _, _ = self.link.request(TRIP_QUERY, self.timeout)
+        snapshot = parse_trip(reply)
+        if snapshot is None:
+            raise RuntimeError(f"invalid trip snapshot: {reply}")
+        return snapshot
+
     def debug(self):
         reply, _, _ = self.link.request(DEBUG_QUERY, self.timeout)
         return parse_debug(reply)
@@ -215,11 +270,11 @@ def bench(link, seconds, arm=None, echo=print):
         echo("this controller does not run the guard firmware; nothing else is sent")
         return dict(firmware=version, present=False)
     echo(f"sensor: {session.debug()}")
-    if arm:
-        session.arm(*arm)
-        echo(f"armed: stop {arm[0]:.2f} m, clear {arm[1]:.2f} m")
     rows, start = [], time.monotonic()
     try:
+        if arm:
+            session.arm(*arm)
+            echo(f"armed: stop {arm[0]:.2f} m, clear {arm[1]:.2f} m")
         while time.monotonic()-start < seconds:
             tick = time.monotonic()
             status, events = session.poll()
@@ -235,10 +290,11 @@ def bench(link, seconds, arm=None, echo=print):
     fresh = sum(1 for a, b in zip(rows, rows[1:]) if b.sequence != a.sequence)
     span = rows[-1].sampled_at-rows[0].sampled_at if len(rows) > 1 else 0.
     readings = (rows[-1].sequence-rows[0].sequence) % 2**32 if len(rows) > 1 else 0
+    restarted = any((b.sequence-a.sequence) % 2**32 >= 2**31 for a, b in zip(rows, rows[1:]))
     summary = dict(firmware=version, present=True, polls=len(rows), fresh_polls=fresh,
-                   readings_per_s=round(readings/span, 1) if span > 0 else None,
+                   readings_per_s=round(readings/span, 1) if span > 0 and not restarted else None,
                    max_age_ms=max((r.age_ms for r in rows), default=None),
-                   trips=rows[-1].trips-rows[0].trips if rows else 0, sensor=session.debug())
+                   trips=(rows[-1].trips-rows[0].trips) % 2**16 if rows and not restarted else None, sensor=session.debug())
     echo(f"summary: {summary}")
     return summary
 

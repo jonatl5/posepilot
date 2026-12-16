@@ -125,18 +125,30 @@ sketch registers `DIY` for user commands). These are our commands, not DJI's.
 
 | Command | Reply |
 |---|---|
+| `EXT DIY trip?` | `opt <now_ms> <sequence> <armed_ms> <first_ms> <first_mm> <range_trips> <other_trips>` |
 | `EXT DIY g?` | `opg <sequence> <age_ms> <mm> <valid> <state> <cause> <trips> <battery>` |
 | `EXT DIY arm <stop_mm> <clear_mm> <lookahead_ms> <watchdog_ms>` | `opg ok` or `opg error` |
 | `EXT DIY off`, `EXT DIY ack` | `opg ok` |
 | `EXT DIY st <glyph 0-8> <step 0-8>` | `opg ok` |
 | `EXT DIY dbg?` | `opd <budget_us> <period_ms> <complete> <other> <status> <signal> <bus_errors> <init>` |
 | `EXT tof?` (standard) | `tof <mm>`: median of the last 0.2 s, 8190 without a target |
-| `EXT version?` (identity) | `version objectpilot-guard-1` |
+| `EXT version?` (identity) | `version objectpilot-guard-2` |
 
 State 0 disarmed, 1 armed, 2 tripped, 3 fault. Cause 0 none, 1 range, 2 sensor, 3 watchdog.
 Glyphs: 0 idle, 1 listen, 2 search, 3 approach, 4 arrived, 5 next target, 6 track, 7 land,
 8 error. `sequence` counts readings since boot, so two replies with the same number hold the
 same reading, and `age_ms` gives the time of measurement; the stock reply has neither.
+
+Version 2 adds `trip?`. Its times are 32-bit ESP32 milliseconds. It latches the first
+range decision and the three-reading median at that decision until the next arm. A zero
+range-trip count means there was no range request. Sensor and watchdog trips have their
+own combined count. The lifetime count in `g?` still includes all three causes.
+
+On `step_flight fly`, `step_approach fly` and `track_flight fly`, the optional
+`--guard-telemetry` flag checks identity, displays phase changes and records status
+snapshots in `flight.jsonl`. It leaves arming to the operator. The planner continues to
+query `EXT tof?`. The tracking loop has no extra network round trips per tick.
+A failed telemetry request disables that optional channel. Aborts skip the display update.
 
 ## Display
 
